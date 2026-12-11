@@ -38,7 +38,14 @@
 //     gravity, as the accelerometer's), u32 0;
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
-//     no use for. With u32 0, every picture again.
+//     no use for. With u32 0, every picture again;
+//   which guest display is on the host's live screen: u32 'IDDP', u32 display index
+//     (0xffffffff: whichever swapped last), then zeros. A foldable host lights one
+//     screen at a time; the other guest display keeps swapping off-screen;
+//   the foldable host's hinge, as its sensor reports it: u32 'IDHG', f32 angle in
+//     degrees (0 closed, 180 flat), f32 velocity in degrees a second, u64 when, on
+//     the host's monotonic clock (0: now). Sent continuously while the hinge moves,
+//     not just at its ends, so the guest can run its own unfolding animation.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -72,14 +79,18 @@ enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMot
 inline constexpr int kSensors = 5;
 
 struct Input {
-  enum Kind : uint32_t { kTouch, kKey, kDisconnected, kWheel, kSensor, kDeviceMotion } kind;
+  enum Kind : uint32_t {
+    kTouch, kKey, kDisconnected, kWheel, kSensor, kDeviceMotion, kDisplay, kHinge
+  } kind;
   int source;  // panel connection that owns the contact until lift or disconnect
-  uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down; sensor: Sensor
-  float x, y, z;  // touch: x, y; wheel: y, how far; sensor: x, y, z
+  // touch: finger, phase; key: usage page << 16 | usage, down; sensor: Sensor; display: index
+  uint32_t a, b;
+  float x, y, z;  // touch: x, y; wheel: y, how far; sensor: x, y, z; hinge: x angle, y velocity
   float motion[10];  // device motion: attitude x, y, z, w, rotation rate, user acceleration
-  uint64_t time_ns;  // touch, sensor, device motion: when, on the host's monotonic clock (0: now)
+  uint64_t time_ns;  // touch, sensor, device motion, hinge: when, on the host's clock (0: now)
 };
 using InputSink = void (*)(const Input&);
+inline constexpr uint32_t kAutoDisplay = 0xffffffffu;
 
 // Starts serving (once per process). Input goes to the sink, on the link's thread.
 void start();

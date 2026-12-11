@@ -33,9 +33,10 @@ final class Setup {
     /**
      * Free storage the whole installation needs, measured where the firmware goes: the
      * download, the images it holds and the files unpacked from them, at the most at once.
+     * The model's (FirmwareDownload): a Duo needs more than the iPhone 14, a watch less.
      */
     static long storageNeededWhole(Context c) {
-        return Device.current(c).storageNeeded;
+        return FirmwareDownload.model(c).storageNeeded;
     }
 
     /** From an IPSW already on the phone: the same, less the download, which is read in place. */

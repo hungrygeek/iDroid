@@ -26,7 +26,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := os.MkdirAll(filepath.Join(root, "private/xarts"), 0o755); err != nil {
 		return err
 	}
-	if err := touch(filepath.Join(root, "private/xarts/6B0E3C9A-1D27-4F2A-9C11-D27A00000001.gl")); err != nil {
+	if err := touch(filepath.Join(root, "private/xarts", platformUUIDForDevice(rootModel(root))+".gl")); err != nil {
 		return err
 	}
 	for _, d := range []string{"tmp", "vm", "boot", "containers/Shared/SystemGroup", "containers/Data/System",

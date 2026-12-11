@@ -30,16 +30,14 @@ final class FirmwareInstall {
 
     /**
      * The steps fwprep reports, with their weight in the whole (bytes it writes, or the
-     * like): the System volume and the cryptex are what take the time. The two sizes are
-     * the firmware's (Device.installWeights).
+     * like): the System volume and the cryptex are what take the time. The weights are
+     * the model's (FirmwareDownload.Model; a watch has no cryptex step).
      */
     private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    /** The weights of the install under way, or of the last: the Device's (a watch has no cryptex step). */
-    private static volatile long[] weights = Device.PHONE.installWeights;
 
-    static long total() {
+    static long total(Context c) {
         long t = 0;
-        for (long w : weights) t += w;
+        for (long w : FirmwareDownload.model(c).installWeights) t += w;
         return t;
     }
 
@@ -56,6 +54,7 @@ final class FirmwareInstall {
     static final Status status = new Status();
 
     private final Context context;
+    private final FirmwareDownload.Model model;
     private final Uri local;
     private volatile Process process;
     private volatile boolean stopped;
@@ -66,6 +65,7 @@ final class FirmwareInstall {
 
     FirmwareInstall(Context c, Uri local) {
         context = c.getApplicationContext();
+        model = FirmwareDownload.model(context);
         this.local = local;
     }
 
@@ -87,8 +87,6 @@ final class FirmwareInstall {
 
     /** Runs the install to its end; returns whether the root is in place. */
     boolean run() {
-        final Device device = Device.current(context);
-        final long[] WEIGHTS = weights = device.installWeights;
         status.phase = Phase.RUNNING;
         status.step = -1;
         status.done = 0;
@@ -100,11 +98,14 @@ final class FirmwareInstall {
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
         try (ParcelFileDescriptor fd = local == null ? null : context.getContentResolver().openFileDescriptor(local, "r")) {
             if (local != null && fd == null) throw new IOException("Cannot open local IPSW");
+            // One flag for the model, fwprep's -device: iPhone14,7, iPhone19,4 or Watch7,1.
+            // A local phone archive may hold the other phone (fwprep detects it and stamps
+            // the root; the selection follows below), so this names the selected one only.
             ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
-                    "-firmware", FirmwareDownload.dir(context).getPath(),
+                    "-device", model.device,
+                    "-firmware", FirmwareDownload.dir(context, model).getPath(),
                     "-root", staging.getPath(),
-                    "-ikernel", libs + "/libikernel.so",
-                    "-device", device.model)
+                    "-ikernel", libs + "/libikernel.so")
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             if (fd != null) {
@@ -123,13 +124,13 @@ final class FirmwareInstall {
                 for (String line; (line = r.readLine()) != null; ) {
                     String[] w = line.split(" ", 3);
                     if (w[0].equals("step") && w.length > 1) {
-                        if (status.step >= 0) base += WEIGHTS[status.step];
+                        if (status.step >= 0) base += model.installWeights[status.step];
                         status.step = indexOf(w[1]);
                         if (w[1].equals("done")) finished = true;
                         status.done = base;
                     } else if (w[0].equals("progress") && w.length > 2 && status.step >= 0) {
                         long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
-                        long weight = WEIGHTS[status.step];
+                        long weight = model.installWeights[status.step];
                         // Unpacking reports bytes written (and files); the others "n of t".
                         long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
                         status.done = base + part;
@@ -153,7 +154,8 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
             if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
             if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
-            status.done = total();
+            FirmwareDownload.select(context, FirmwareDownload.installedModel(context));
+            status.done = total(context);
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
             return true;
@@ -171,7 +173,11 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null) {
-                new File(FirmwareDownload.dir(context), device.deviceTree() + ".local").delete();
+                // A local archive says its own model, which may not be the selected one
+                // (the watch's is its own).
+                for (FirmwareDownload.Model m : FirmwareDownload.MODELS)
+                    new File(FirmwareDownload.dir(context, model), m.treeName() + ".local").delete();
+                new File(FirmwareDownload.dir(context, model), model.treeName() + ".local").delete();
                 if (status.phase != Phase.DONE) deleteTree(staging);
             }
         }

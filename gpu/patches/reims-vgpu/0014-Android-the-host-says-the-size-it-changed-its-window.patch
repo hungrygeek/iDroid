@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hungrygeek <2222698+hungrygeek@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 08:44:46 -0800
+Subject: [PATCH] Android: the host says the size it changed its window's
+ buffers to
+
+One ANativeWindow can serve two panels of different sizes, lit one at a time: before the
+present of the other panel's picture the host changes the window's buffers' geometry
+(ANativeWindow_setBuffersGeometry). The buffers and the Vulkan surface's extent follow the
+geometry, but ANativeWindow_getWidth and ANativeWindow_getHeight stay what the window's
+consumer was made with, measured on an AImageReader, so the draw would still lay its image
+out for the first panel and aspect-fit the other into it.
+
+rvg_android_set_window_size says that size: the next draw lays its image out for it and the
+swapchain is made again for it, as for a desktop window's resize. A side of 0 says none
+again, giving a window forgets the size said of the one before, and on any other OS it does
+nothing. The C harness calls both Android calls, rvg_android_set_native_window included,
+which no call of its had named, so its count of the header's functions goes 29 to 31.
+
+iDroid: d0c298e
+Upstream-Status: Pending
+Signed-off-by: hungrygeek <2222698+hungrygeek@users.noreply.github.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h      | 13 +++++++
+ crates/reims-vgpu-c/src/window.rs             | 22 ++++++++++++
+ crates/reims-vgpu-c/tests/c/harness.c         |  3 ++
+ crates/reims-vgpu-c/tests/c_harness.rs        |  2 +-
+ crates/reims-vgpu-window/src/lib.rs           |  2 +-
+ crates/reims-vgpu-window/src/native.rs        |  2 +-
+ .../reims-vgpu-window/src/native/android.rs   | 34 +++++++++++++++++--
+ crates/reims-vgpu/src/lib.rs                  |  4 +++
+ docs/api.md                                   |  3 +-
+ 9 files changed, 78 insertions(+), 7 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 014e156e3c563899407505e82f047007af124eab..02429202416e8bbc19a50f33b23020ac2a501745 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -782,6 +782,19 @@ const char *rvg_status_message(RvgStatus status);
+ // `a_native_window` is NULL or a live ANativeWindow.
+ void rvg_android_set_native_window(void *a_native_window);
+ 
++// On Android, says the size in pixels the host changed that window's buffers to
++// (ANativeWindow_setBuffersGeometry), as one window serving two panels of different sizes
++// does: the buffers and the Vulkan surface's extent follow the geometry, but
++// ANativeWindow_getWidth and ANativeWindow_getHeight stay what the window's consumer was made
++// with. The next draw lays its image out for this size and the swapchain is made again for it,
++// as for a desktop window's resize. A side of 0 says none again, and giving a window
++// (rvg_android_set_native_window) forgets the size said of the one before. The host says it
++// before the present that shows a picture of the new size, never the window's producer itself
++// beyond the geometry.
++//
++// On any other OS it does nothing. Calls back: never.
++void rvg_android_set_window_size(uint32_t width, uint32_t height);
++
+ // A new graphics device, its region mapped and zeroed, its threads started, with a window for
+ // each display where the config gives them. Its config and window configs are read, with their
+ // tables, before any table is the library's: a struct_size refusal runs no destroy, and a later
+diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
+index 0a9482c1ba6adcf4e87af5465536dffc77b6e0a7..2708605687f918bdfe8718c3e8cb64bbbfb12d0d 100644
+--- a/crates/reims-vgpu-c/src/window.rs
++++ b/crates/reims-vgpu-c/src/window.rs
+@@ -311,6 +311,8 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
+ /// The library's take of the host's `ANativeWindow` (`reims-vgpu-window`'s `native/android.rs`).
+ #[cfg(target_os = "android")]
+ use reims_vgpu::set_android_native_window as set_native_window;
++#[cfg(target_os = "android")]
++use reims_vgpu::set_android_window_size as set_window_size;
+ 
+ /// The host's `ANativeWindow` on an OS that is not Android: nothing is taken of it.
+ ///
+@@ -319,6 +321,10 @@ use reims_vgpu::set_android_native_window as set_native_window;
+ #[cfg(not(target_os = "android"))]
+ unsafe fn set_native_window(_window: *mut c_void) {}
+ 
++/// That window's size on an OS that is not Android: nothing is taken of it.
++#[cfg(not(target_os = "android"))]
++fn set_window_size(_width: u32, _height: u32) {}
++
+ /// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
+ /// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
+ /// as AHardwareBuffers, or a Surface's), or NULL for none. Android has no window system the library
+@@ -357,5 +363,21 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
+     })
+ }
+ 
++/// On Android, says the size in pixels the host changed that window's buffers to
++/// (ANativeWindow_setBuffersGeometry), as one window serving two panels of different sizes
++/// does: the buffers and the Vulkan surface's extent follow the geometry, but
++/// ANativeWindow_getWidth and ANativeWindow_getHeight stay what the window's consumer was made
++/// with. The next draw lays its image out for this size and the swapchain is made again for it,
++/// as for a desktop window's resize. A side of 0 says none again, and giving a window
++/// (rvg_android_set_native_window) forgets the size said of the one before. The host says it
++/// before the present that shows a picture of the new size, never the window's producer itself
++/// beyond the geometry.
++///
++/// On any other OS it does nothing. Calls back: never.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_android_set_window_size(width: u32, height: u32) {
++    ffi::export(|| set_window_size(width, height))
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
+index 333e3a66324fe2a29ef918c176ee77a81342bbd6..0f6e582e5c7fc72e0e107d4f9cb5c23b1cd53e74 100644
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -95,6 +95,9 @@ static void check_status(void) {
+     CHECK(RVG_GRAPHICS_PCI_VENDOR_ID == 0x1234 && RVG_GRAPHICS_PCI_DEVICE_ID == 0x5247);
+     CHECK(RVG_GRAPHICS_PCI_BAR_REGISTERS == 0 && RVG_GRAPHICS_PCI_BAR_REGION == 2);
+     CHECK(RVG_GRAPHICS_MSIX_VECTORS == 1);
++    /* On Android, no window and no size said; elsewhere, nothing. */
++    rvg_android_set_native_window(NULL);
++    rvg_android_set_window_size(0, 0);
+ }
+ 
+ static _Atomic int graphics_destroyed;
+diff --git a/crates/reims-vgpu-c/tests/c_harness.rs b/crates/reims-vgpu-c/tests/c_harness.rs
+index 9a2bfc82d99ccf6954968a755ad3d21c28efc293..9e4392ccd268a7d1a0e62131c4fd7ede5455bd5c 100644
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -242,7 +242,7 @@ fn c_harness_calls_every_function() {
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 29, "{declared:?}");
++    assert_eq!(declared.len(), 31, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index f04d25411b729b749bc7673ac1c9c7fa30533d54..b5985e92e074fe51af04b4625cd303fb201f6232 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -87,7 +87,7 @@ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window}
+ /// On Android, the host's `ANativeWindow` for the window of the next display that opens one
+ /// (`native/android.rs`).
+ #[cfg(target_os = "android")]
+-pub use native::set_native_window;
++pub use native::{set_native_window, set_window_size};
+ pub use present::{Drawn, Presenter, VulkanTarget, WindowSystem};
+ pub use screens::HostScreen;
+ 
+diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
+index 6421aaa3417b18763fad31ecb51096319df0168a..11ccd7ab57b8d562d89cfb4e841a73a8d4273159 100644
+--- a/crates/reims-vgpu-window/src/native.rs
++++ b/crates/reims-vgpu-window/src/native.rs
+@@ -36,7 +36,7 @@ use linux::{HOST_OS, compositor_device, connector_rates, window_system};
+ use windows::{HOST_OS, compositor_device, window_system};
+ 
+ #[cfg(target_os = "android")]
+-pub use android::set_native_window;
++pub use android::{set_native_window, set_window_size};
+ #[cfg(target_os = "android")]
+ pub(crate) use android::{
+     Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
+diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
+index 6f7df92b5f0003349e333bb62569528f704147f5..f1ebe91a593b2347753b6d62668f2d81d0e2efb1 100644
+--- a/crates/reims-vgpu-window/src/native/android.rs
++++ b/crates/reims-vgpu-window/src/native/android.rs
+@@ -25,8 +25,12 @@
+ //! **The size.** The drawable is the window's size in pixels as each draw reads it
+ //! (`ANativeWindow_getWidth` and `ANativeWindow_getHeight`), a pixel a point, and the image its
+ //! whole area until the guest sets a scanout, whose mode it then takes, aspect-fit
+-//! (`crate::geometry::layout`). The host's screens are one screen of the size the window had
+-//! when it was given, at [`REFRESH_HZ`] ([`host_screens`]).
++//! (`crate::geometry::layout`). A host that changes the window's buffers' geometry under the
++//! library (`ANativeWindow_setBuffersGeometry`, as one window serving two panels of different
++//! sizes does) says the new size with [`set_window_size`]: the buffers and the Vulkan surface's
++//! extent follow the geometry, but the window's own width and height stay what its consumer was
++//! made with, measured on an `AImageReader`. The host's screens are one screen of the size the
++//! window had when it was given, at [`REFRESH_HZ`] ([`host_screens`]).
+ //!
+ //! **What it does not do.** It takes no input, draws no cursor of the guest's and asks no
+ //! question: the host's own window does what it wants of those.
+@@ -37,6 +41,7 @@
+ use std::ffi::c_void;
+ use std::ptr::NonNull;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::Duration;
+ 
+ use ash::vk;
+@@ -94,8 +99,13 @@ impl NativeWindow {
+         NativeWindow(window)
+     }
+ 
+-    /// Its size in pixels, width then height; 0 for a side the window does not answer.
++    /// Its size in pixels, width then height; 0 for a side the window does not answer. The
++    /// size the host said ([`set_window_size`]), where it said one.
+     fn pixels(&self) -> (u32, u32) {
++        let said = WINDOW_SIZE.load(Ordering::Relaxed);
++        if said != 0 {
++            return ((said >> 32) as u32, said as u32);
++        }
+         // SAFETY: the window lives while this holds its reference.
+         let (width, height) = unsafe {
+             (
+@@ -171,6 +181,23 @@ static GIVEN: Mutex<Given> = Mutex::new(Given {
+     pixels: None,
+ });
+ 
++/// The size the host said the window's buffers are ([`set_window_size`]), width above height;
++/// 0 where it said none, and the window answers for itself.
++static WINDOW_SIZE: AtomicU64 = AtomicU64::new(0);
++
++/// The host changed the given window's buffers' geometry to `width` by `height` pixels, which
++/// the window's own width and height do not follow (the module doc): the next draw lays its
++/// image out for this size, and the swapchain is made again for it, as for a desktop window's
++/// resize. A side of 0 says none again.
++pub fn set_window_size(width: u32, height: u32) {
++    let size = if width == 0 || height == 0 {
++        0
++    } else {
++        (u64::from(width) << 32) | u64::from(height)
++    };
++    WINDOW_SIZE.store(size, Ordering::Relaxed);
++}
++
+ /// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
+ /// one (the module doc): the library takes a reference of its own to it, and lets go of the one
+ /// it took to a window given before that no display took. Null gives none, and takes back one
+@@ -180,6 +207,7 @@ static GIVEN: Mutex<Given> = Mutex::new(Given {
+ ///
+ /// `window` is null or a live `ANativeWindow`.
+ pub unsafe fn set_native_window(window: *mut c_void) {
++    WINDOW_SIZE.store(0, Ordering::Relaxed); // another window's size is not this one's
+     // SAFETY: the caller's.
+     let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
+     let pixels = window.as_ref().map(NativeWindow::pixels);
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 6d3a2681f750eaa62c4921b3f1f26f27e510e3eb..4095c637a097afc1c315b2335811d8667bff6aeb 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -63,6 +63,10 @@ pub type DefaultPlatform = RtPlatform;
+ /// `rvg_android_set_native_window`.
+ #[cfg(target_os = "android")]
+ pub use reims_vgpu_window::set_native_window as set_android_native_window;
++/// On Android, the size the host changed that window's buffers to; the C API's
++/// `rvg_android_set_window_size`.
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::set_window_size as set_android_window_size;
+ pub use reims_vgpu_window::{
+     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
+     MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn, WindowCallbacks,
+diff --git a/docs/api.md b/docs/api.md
+index bba601f9987afefec1b4174de1b1ae328c054f89..dcdf08d13f527923239face38f549ccfc5666bcd 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -454,7 +454,7 @@ Objective-C.
+ | the process's exit | `rvg_quiesce_for_exit` |
+ | the process's degradation counts | `rvg_write_counts` |
+ | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
+-| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own but `rvg_android_set_native_window`, which on Android gives the library the host's `ANativeWindow` that display 0's window draws into, before the device is made, and does nothing on any other OS: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
++| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no functions of their own but `rvg_android_set_native_window`, which on Android gives the library the host's `ANativeWindow` that display 0's window draws into, before the device is made, and `rvg_android_set_window_size`, which says the size the host changed that window's buffers to, and which do nothing on any other OS: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
+ 
+ ### Windows forms
+ 
+@@ -551,6 +551,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+ | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
+ | `rvg_write_counts` | never | nothing |
+ | `rvg_android_set_native_window` | never | nothing |
++| `rvg_android_set_window_size` | never | nothing |
+ | `rvg_graphics_device_region` | never | nothing |
+ | `rvg_graphics_device_mmio_read` | never | nothing |
+ | `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the queue walks begun before it (30 s at most), the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks those waits take (30 s at most), past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |

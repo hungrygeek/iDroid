@@ -12,46 +12,60 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// The IPSW and the members of it the app downloads, with their sizes unpacked: as in
-// FirmwareDownload.java, which changes with them (it has the device tree's packed size).
-const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
-	cryptexSize    = 2415919104
-	deviceTree     = "DeviceTree.d27ap.im4p"
-	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
-)
-
-// A device's firmware: its IPSW and the members of it install reads. A watch has no OS
-// cryptex: its shared cache is on the System volume.
+// A device's firmware: its IPSW and the members of it install reads, with their sizes
+// unpacked. A watch has no OS cryptex: its shared cache is on the System volume. The
+// Duo has ExclaveOS besides (model.go).
 type firmwareSet struct {
+	device         string
+	build          string // a phone's, for its code patches; "": the cache's own list, by UUID
 	ipswSize       int64
 	systemImage    string
 	systemSize     uint64
 	cryptexImage   string // "" when the firmware has none
 	cryptexSize    uint64
+	exclaveImage   string // "" when the firmware has none
+	exclaveSize    uint64
 	deviceTree     string
 	deviceTreeSize uint64
 }
 
-const phoneDevice = "iPhone14,7"
+const phoneDevice = phoneModel // identity.go: the first phone, install's default
 
-// The firmwares install knows, by device. The watch's is watchOS 27.2 (24S118); the app's
-// FirmwareDownload.java has the same members.
-var firmwares = map[string]firmwareSet{
-	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, deviceTree, deviceTreeSize},
-	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "DeviceTree.n207sap.im4p", 39613},
+// asSet is a phone's firmware (model.go, where the phones' members are kept, as in
+// FirmwareDownload.java, which changes with them).
+func (m *firmwareModel) asSet() firmwareSet {
+	return firmwareSet{device: m.Device, build: m.Build, ipswSize: m.IPSWSize,
+		systemImage: m.SystemImage, systemSize: m.SystemSize,
+		cryptexImage: m.CryptexImage, cryptexSize: m.CryptexSize,
+		exclaveImage: m.ExclaveImage, exclaveSize: m.ExclaveSize,
+		deviceTree: m.DeviceTree, deviceTreeSize: m.DeviceTreeSize}
 }
 
+// The firmwares install knows, by device: the phones of model.go, and the watch's
+// (watchOS 27.2, 24S118; its cache's patches are by UUID, cache.go, so it names no
+// build). The app's FirmwareDownload.java has the same members.
+var firmwares = func() map[string]firmwareSet {
+	f := map[string]firmwareSet{
+		"Watch7,1": {device: "Watch7,1", ipswSize: 5578255034,
+			systemImage: "141-08453-168.dmg.aea", systemSize: 5033164800,
+			deviceTree: "DeviceTree.n207sap.im4p", deviceTreeSize: 39613},
+	}
+	for i := range firmwareModels {
+		f[firmwareModels[i].Device] = firmwareModels[i].asSet()
+	}
+	return f
+}()
+
 // members are what install reads of the firmware's IPSW, the device tree first; the
-// images are read in place, so they must be stored, not compressed.
+// images are read in place, so they must be stored, not compressed. ExclaveOS is one
+// of them where there is one: a local IPSW is read where it lies, like the rest.
 func (f firmwareSet) members() []ipswMember {
 	m := []ipswMember{{deviceTreeDir + f.deviceTree, f.deviceTreeSize, false}}
 	if f.cryptexImage != "" {
 		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, true})
+	}
+	if f.exclaveImage != "" {
+		m = append(m, ipswMember{f.exclaveImage, f.exclaveSize, true})
 	}
 	return append(m, ipswMember{f.systemImage, f.systemSize, true})
 }
@@ -66,14 +80,17 @@ func install(args []string) error {
 	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
-	device := fl.String("device", phoneDevice, "the device the firmware is for")
+	// -model is the Duo branch's name for -device: the app has run fwprep by both.
+	device := phoneDevice
+	fl.StringVar(&device, "device", device, "the device the firmware is for")
+	fl.StringVar(&device, "model", device, "the device the firmware is for (-device)")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" {
 		usage()
 	}
-	fw, ok := firmwares[*device]
+	fw, ok := firmwares[device]
 	if !ok {
-		return fmt.Errorf("no firmware known for %s", *device)
+		return fmt.Errorf("no firmware known for %s", device)
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
@@ -94,6 +111,7 @@ func install(args []string) error {
 		if err != nil {
 			return err
 		}
+		fw = archive.firmware // a phone archive says which phone it holds (localipsw.go)
 		tree, err := archive.tree()
 		if err != nil {
 			return err
@@ -145,8 +163,22 @@ func install(args []string) error {
 		cacheDir = filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
 	}
 
+	// ExclaveOS, where there is one, in the cryptex step: the normal OS reads assets
+	// from it (model.go).
+	if fw.exclaveImage != "" {
+		im, err = open(fw.exclaveImage)
+		if err != nil {
+			return err
+		}
+		err = extract(im, "", filepath.Join(*root, "private/preboot/Cryptexes/ExclaveOS"), nil, progressBytes)
+		im.Close()
+		if err != nil {
+			return fmt.Errorf("ExclaveOS cryptex: %w", err)
+		}
+	}
+
 	step("cache")
-	if err := prepareCache(cacheDir, HostOptions(),
+	if err := prepareCache(cacheDir, fw.build, HostOptions(),
 		func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
@@ -172,7 +204,7 @@ func install(args []string) error {
 		}
 	}
 	if !*keep && !*local {
-		for _, name := range []string{fw.systemImage, fw.cryptexImage} {
+		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.exclaveImage} {
 			if name == "" {
 				continue
 			}

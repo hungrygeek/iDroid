@@ -33,18 +33,124 @@ import java.util.zip.Inflater;
 /**
  * The firmware, from Apple's servers: of the IPSW (a zip archive, the phone's 11.4 GB) only
  * the members iDroid uses, read with byte ranges: the System volume's image, the OS cryptex's
- * (the shared cache; a watch has none) and the device tree. Which they are is the Device's. Each goes to files/firmware/NAME.part
- * in chunks of CHUNK bytes, CONNECTIONS of them at a time (Apple's servers give one connection
- * only so much speed); files/firmware/NAME.part.chunks says how much of each chunk is on the
- * storage, so a download goes on from where it stopped. When all are there, its CRC (the zip's) is checked
- * and it is renamed NAME. Run by DownloadService; the guide shows `status`.
+ * (the shared cache; a watch has none), ExclaveOS where the phone has exclaves (the Duo) and
+ * the device tree. Which they are is the model's (Model). Each goes to the model's firmware
+ * directory as NAME.part in chunks of CHUNK bytes, CONNECTIONS of them at a time (Apple's
+ * servers give one connection only so much speed); NAME.part.chunks beside it says how much
+ * of each chunk is on the storage, so a download goes on from where it stopped. When all are
+ * there, its CRC (the zip's) is checked and it is renamed NAME. Run by DownloadService; the
+ * guide shows `status`.
  */
 final class FirmwareDownload {
     private static final String TAG = "iDroid";
 
-    /** What is downloaded of the firmware of the device the app is now (Device has its members). */
+    /**
+     * One model's firmware: the IPSW, the members with their sizes in the archive (the
+     * device tree first), and the room the whole installation needs. Install weights are
+     * bytes fwprep writes, for progress only, measured on an install of each.
+     *
+     * Device says which kind of thing the app is, and has the iPhone 14's and the watch's
+     * tables; those models are made from it, so the tables live once. The phone can also
+     * be a Duo, which Device does not know: it is the same kind of thing (the phone's
+     * home, daemons and panel), with its own firmware here, in parallel with
+     * tools/fwprep/model.go (it changes with this), and DisplayPolicy's two panels.
+     */
+    static final class Model {
+        final String version, build, device, deviceName, url;
+        final long ipswSize, storageNeeded;
+        final String[] members;
+        final long[] sizes, installWeights;
+        final long total;
+        final boolean experimental;
+
+        Model(String version, String build, String device, String deviceName, String url,
+              long ipswSize, String[] members, long[] sizes, long storageNeeded,
+              long[] installWeights, boolean experimental) {
+            this.version = version;
+            this.build = build;
+            this.device = device;
+            this.deviceName = deviceName;
+            this.url = url;
+            this.ipswSize = ipswSize;
+            this.members = members;
+            this.sizes = sizes;
+            long t = 0;
+            for (long s : sizes) t += s;
+            this.total = t;
+            this.storageNeeded = storageNeeded;
+            this.installWeights = installWeights;
+            this.experimental = experimental;
+        }
+
+        Model(Device d) {
+            this(d.version, d.build, d.model, d.name, d.ipswUrl, d.ipswSize, d.members, d.sizes,
+                    d.storageNeeded, d.installWeights, false);
+        }
+
+        String treeName() {
+            return members[0].substring(members[0].lastIndexOf('/') + 1);
+        }
+    }
+
+    /** The phones the setup guide offers; the watch's model is Device.WATCH's alone. */
+    static final Model[] MODELS = {
+        new Model(Device.PHONE),
+        // ExclaveOS too (141-27521-110): the normal OS reads its secure-indicator
+        // assets from there.
+        new Model("27.2.1", "24B91034", "iPhone19,4", "iPhone Duo",
+                "https://updates.cdn-apple.com/2026FallFCS/a553d457-a2b6-4b9d-86f9-2f9d67631fd6/"
+                        + "iPhone19,4_27.2.1_24B91034_Restore.ipsw",
+                13445557143L,
+                new String[] {"Firmware/all_flash/DeviceTree.v68ap.im4p", "141-28400-104.dmg.aea",
+                        "141-27521-110.dmg.aea", "141-28898-100.dmg.aea"},
+                new long[] {74466L, 2415919104L, 553648128L, 9529458688L},
+                55_000_000_000L,
+                new long[] {15_947_329_960L, 8_327_308_393L, 1_500_000_000L, 10_000_000L, 300_000_000L},
+                true),
+    };
+    private static final Model WATCH = new Model(Device.WATCH);
+
+    private static Model byDevice(String device) {
+        for (Model m : MODELS) if (m.device.equals(device)) return m;
+        return MODELS[0];
+    }
+
+    /**
+     * The model the firmware is for: the watch's where the app is a watch, otherwise the
+     * phone the setup guide selected; the iPhone 14 until it says otherwise.
+     */
+    static Model model(Context c) {
+        if (Device.current(c) == Device.WATCH) return WATCH;
+        return byDevice(c.getSharedPreferences("setup", Context.MODE_PRIVATE)
+                .getString("model", MODELS[0].device));
+    }
+
+    /** Selects a phone (MODELS); the watch is Device's choice, and keeps no phone's. */
+    static void select(Context c, Model m) {
+        if (m == WATCH) return;
+        c.getSharedPreferences("setup", Context.MODE_PRIVATE).edit()
+                .putString("model", m.device).apply();
+        status.phase = Phase.IDLE;
+        status.done = have(c);
+        status.error = null;
+    }
+
+    /** The model in the installed root, from fwprep's stamp; the selection before one. */
+    static Model installedModel(Context c) {
+        if (Device.current(c) == Device.WATCH) return WATCH;  // its own home, its own root
+        File stamp = new File(Kernel.home(c), "root/System/Library/Caches/idroid/model");
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(stamp))) {
+            String line = r.readLine();
+            if (line != null) return byDevice(line.trim());
+        } catch (IOException e) {
+            // no root, or one prepared before the stamp
+        }
+        return model(c);
+    }
+
+    /** What is downloaded of the firmware of the model the app is now. */
     static long total(Context c) {
-        return Device.current(c).downloadTotal();
+        return model(c).total;
     }
 
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }
@@ -67,35 +173,41 @@ final class FirmwareDownload {
     private static final long CHUNK = 32L << 20;
 
     private final Context context;
-    private final Device device;  // whose firmware this downloads
+    private final Model model;  // whose firmware this downloads
     private volatile boolean stopped;
     private final Set<HttpURLConnection> connections = Collections.synchronizedSet(new HashSet<>());
     private String etag;
 
     FirmwareDownload(Context c) {
         context = c.getApplicationContext();
-        device = Device.current(context);
+        model = model(context);
     }
 
     static File dir(Context c) {
-        return new File(Kernel.home(c), "firmware");
+        return dir(c, model(c));
+    }
+
+    static File dir(Context c, Model m) {
+        // The first phone keeps the directory it always had, and a watch its home's;
+        // partial downloads of another phone never mix with them.
+        return new File(Kernel.home(c), m == MODELS[0] || m == WATCH ? "firmware" : "firmware-" + m.device);
     }
 
     /** Where a member goes, whole and checked. */
-    static File file(Context c, String member) {
-        return new File(dir(c), member.substring(member.lastIndexOf('/') + 1));
+    static File file(Context c, Model model, String member) {
+        return new File(dir(c, model), member.substring(member.lastIndexOf('/') + 1));
     }
 
-    private static File part(Context c, String member) {
-        return new File(file(c, member).getPath() + ".part");
+    private static File part(Context c, Model model, String member) {
+        return new File(file(c, model, member).getPath() + ".part");
     }
 
     /**
      * How much of each chunk of a member's .part is on the storage: a line "I" for chunk I
      * whole, "I+N" for its first N bytes (where a stopped download left it).
      */
-    private static File chunks(Context c, String member) {
-        return new File(file(c, member).getPath() + ".part.chunks");
+    private static File chunks(Context c, Model model, String member) {
+        return new File(file(c, model, member).getPath() + ".part.chunks");
     }
 
     private static long chunkSize(long size, int i) {
@@ -106,8 +218,8 @@ final class FirmwareDownload {
      * How many bytes, from its start, of each chunk of the member's .part are there. A .part
      * without a list is one an earlier build wrote from its start, as far as its length.
      */
-    private static long[] chunksGot(Context c, String member, long size) {
-        File part = part(c, member), list = chunks(c, member);
+    private static long[] chunksGot(Context c, Model model, String member, long size) {
+        File part = part(c, model, member), list = chunks(c, model, member);
         long[] got = new long[(int) ((size + CHUNK - 1) / CHUNK)];
         if (!part.exists()) return got;
         if (!list.exists()) {
@@ -146,35 +258,30 @@ final class FirmwareDownload {
     }
 
     static boolean downloaded(Context c) {
-        for (String m : Device.current(c).members) if (!file(c, m).exists()) return false;
+        Model m = model(c);
+        for (String member : m.members) if (!file(c, m, member).exists()) return false;
         return true;
     }
 
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
+        Model m = model(c);
         long n = 0;
-        for (String m : Device.current(c).members) {
-            long size = sizeOf(c, m);
-            n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
-        }
+        for (int i = 0; i < m.members.length; i++)
+            n += file(c, m, m.members[i]).exists() ? m.sizes[i] : bytes(chunksGot(c, m, m.members[i], m.sizes[i]));
         return n;
     }
 
     static void delete(Context c) {
-        for (String m : Device.current(c).members) {
-            file(c, m).delete();
-            part(c, m).delete();
-            chunks(c, m).delete();
-            new File(chunks(c, m).getPath() + ".new").delete();
+        Model m = model(c);
+        for (String member : m.members) {
+            file(c, m, member).delete();
+            part(c, m, member).delete();
+            chunks(c, m, member).delete();
+            new File(chunks(c, m, member).getPath() + ".new").delete();
         }
         status.phase = Phase.IDLE;
         status.done = 0;
-    }
-
-    private static long sizeOf(Context c, String member) {
-        Device d = Device.current(c);
-        for (int i = 0; i < d.members.length; i++) if (d.members[i].equals(member)) return d.sizes[i];
-        throw new IllegalArgumentException(member);
     }
 
     /** Ends the download where it is (from any thread); run() returns with PAUSED. */
@@ -218,10 +325,10 @@ final class FirmwareDownload {
             status.phase = Phase.CONNECTING;
             status.done = have(context);  // less what chunks cut short by a failure had of themselves
             try {
-                dir(context).mkdirs();
+                dir(context, model).mkdirs();
                 List<Member> plan = plan();
                 for (Member m : plan) {
-                    if (file(context, m.name).exists()) continue;
+                    if (file(context, model, m.name).exists()) continue;
                     fetch(m);
                     wait = 2;
                 }
@@ -330,15 +437,15 @@ final class FirmwareDownload {
                 }
                 e += 4 + len;
             }
-            for (int i = 0; i < device.members.length; i++)
-                if (device.members[i].equals(m.name)) {
-                    if (m.compressedSize != device.sizes[i] || (m.method != 0 && m.method != 8))
+            for (int i = 0; i < model.members.length; i++)
+                if (model.members[i].equals(m.name)) {
+                    if (m.compressedSize != model.sizes[i] || (m.method != 0 && m.method != 8))
                         throw new Failed(m.name + " is not as expected", false);
                     plan.add(m);
                 }
             p += 46 + nameLen + extraLen + commentLen;
         }
-        if (plan.size() != device.members.length) throw new Failed("the archive lacks members iDroid needs", false);
+        if (plan.size() != model.members.length) throw new Failed("the archive lacks members iDroid needs", false);
         // The smallest first: what goes wrong with the archive shows in seconds, not after gigabytes.
         java.util.Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
         for (Member m : plan) {
@@ -352,9 +459,10 @@ final class FirmwareDownload {
     // ---- the members ----
 
     private void fetch(Member m) throws IOException {
-        File part = part(context, m.name), whole = file(context, m.name), list = chunks(context, m.name);
+        File part = part(context, model, m.name), whole = file(context, model, m.name),
+                list = chunks(context, model, m.name);
         long size = m.compressedSize;
-        long[] got = chunksGot(context, m.name, size);
+        long[] got = chunksGot(context, model, m.name, size);
         long have = bytes(got);
         if (have == 0) {  // nothing of it, or not this member's
             part.delete();
@@ -608,7 +716,7 @@ final class FirmwareDownload {
     /** A range of the archive, `from` to `to` inclusive; from < 0: the last -from bytes. */
     private HttpURLConnection open(long from, long to) throws IOException {
         if (stopped) throw new Stopped();
-        HttpURLConnection c = (HttpURLConnection) new URL(device.ipswUrl).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(model.url).openConnection();
         connections.add(c);
         if (stopped) {  // stop() ran before the connection was in the set
             connections.remove(c);
@@ -638,7 +746,7 @@ final class FirmwareDownload {
         String range = c.getHeaderField("Content-Range");
         if (range != null && range.contains("/")) {
             String total = range.substring(range.indexOf('/') + 1).trim();
-            if (!total.equals("*") && Long.parseLong(total) != device.ipswSize)
+            if (!total.equals("*") && Long.parseLong(total) != model.ipswSize)
                 throw new Failed("the firmware on Apple's server is not the expected one", false);
         }
         if (etag == null) etag = c.getHeaderField("ETag");

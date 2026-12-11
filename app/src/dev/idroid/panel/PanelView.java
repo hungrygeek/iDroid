@@ -4,6 +4,7 @@ package dev.idroid.panel;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -89,6 +90,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private Bitmap frame;              // guarded by lock
     private boolean surfaceReady;      // guarded by lock
     private volatile boolean panelOn = true;
+    private volatile int guestDisplay;  // which Duo display the live screen shows
     private boolean connected;
     private boolean ready;             // guarded by lock; iOS said its Home Screen is up
     private long connectedAt;          // guarded by lock
@@ -174,6 +176,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     void setLink(PanelLink link) {
         synchronized (lock) { this.link = link; }
+        // A Duo's live display, kept by the link for its connect; one panel says nothing.
+        if (DisplayPolicy.duo(getContext())) link.display(guestDisplay);
         onConnection(link, false);
     }
 
@@ -253,6 +257,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        int display = DisplayPolicy.displayFor(getContext(), width, height);
+        if (display != guestDisplay) {
+            guestDisplay = display;
+            PanelLink l = link;
+            if (l != null) l.display(display);
+            // The inner panel is landscape where the outer is portrait (DisplayPolicy).
+            if (DisplayPolicy.duo(getContext()) && getContext() instanceof Activity)
+                ((Activity) getContext()).setRequestedOrientation(display == 1
+                        ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        }
         layoutScreen(width, height);
         draw();
     }
@@ -270,14 +285,23 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float aspect = defaultAspect;
         int panelWidth = 0, panelHeight = 0;
         long hostSize = 0;  // the host's, where the layout is made for it
-        synchronized (lock) {
-            if (frame != null) {
-                aspect = (float) frame.getWidth() / frame.getHeight();
-                panelWidth = frame.getWidth();
-                panelHeight = frame.getHeight();
+        boolean duo = DisplayPolicy.duo(getContext());
+        if (duo) {
+            // The live display's canvas, turned where it turns (DisplayPolicy): the
+            // GPU layer may be the only picture, a CPU frame can be the previous
+            // screen's for a moment after folding, and the size either carries is
+            // the portrait scanout, not the shape on this screen.
+            aspect = DisplayPolicy.aspect(getContext(), guestDisplay);
+        } else {
+            synchronized (lock) {
+                if (frame != null) {
+                    aspect = (float) frame.getWidth() / frame.getHeight();
+                    panelWidth = frame.getWidth();
+                    panelHeight = frame.getHeight();
+                }
             }
         }
-        if (panelWidth == 0 && !watch) {
+        if (panelWidth == 0 && !watch && !duo) {
             // Hardware rendering: the pictures go to the layer, not through the link's frames, so
             // the shape is the one the host's pictures carry, which is the guest's panel. Without
             // it the panel keeps the shape Device gives: the iPhone's, however the guest draws.
@@ -386,7 +410,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         // A failure keeps the layer hidden here too: a relayout or a power update must not
         // bring it back over the reason.
         DisplayLink.alpha(this, failed ? 0 : alpha);
-        DisplayLink.panel(this, l, t, w, h, panelOn);
+        DisplayLink.panel(this, l, t, w, h, panelOn, DisplayPolicy.rotated(getContext(), guestDisplay));
+    }
+
+    /** The link's frame on the panel: a Duo's inner one a quarter turn clockwise. Holds lock. */
+    private void drawFrame(Canvas c) {
+        if (!DisplayPolicy.rotated(getContext(), guestDisplay)) {
+            c.drawBitmap(frame, null, screen, bitmapPaint);
+            return;
+        }
+        // A portrait scanout of a landscape panel (DisplayPolicy).
+        c.save();
+        c.translate(screen.centerX(), screen.centerY());
+        c.rotate(90);
+        c.drawBitmap(frame, null, new RectF(-screen.height() / 2, -screen.width() / 2,
+                screen.height() / 2, screen.width() / 2), bitmapPaint);
+        c.restore();
     }
 
     private void draw() {
@@ -423,7 +462,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         // The frames the link brings are under the animation, which fades off them;
                         // the GPU's layer is over it and fades in instead (placeLayer), the animation
                         // whole under it.
-                        if (frame != null && panelOn && shown > 0) c.drawBitmap(frame, null, screen, bitmapPaint);
+                        if (frame != null && panelOn && shown > 0) drawFrame(c);
                         if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
                     }
                     c.restore();
@@ -473,7 +512,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      */
     void layoutByFrameSize() {
         long size = DisplayLink.frameSize();
-        if (size == 0 || size == laidOutSize || watch) return;
+        // A Duo's rectangle is its canvas's (layoutScreen), whatever size the last
+        // picture carried: the other panel's, for a moment after folding.
+        if (size == 0 || size == laidOutSize || watch || DisplayPolicy.duo(getContext())) return;
         if (getWidth() <= 0 || getHeight() <= 0) return;
         layoutScreen(getWidth(), getHeight());
     }
@@ -708,15 +749,27 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    /**
+     * A point shown on the host's screen, on the guest's digitizer: the inner turn undone
+     * (so atRim's shown top and bottom stay the edges iOS sees there). Where the finger
+     * last was is the digitizer's point, which a cancel with no event ends it at.
+     */
+    private void sendShown(long nanos, int finger, int phase, float u, float v) {
+        u = Math.max(0f, Math.min(1f, u));
+        v = Math.max(0f, Math.min(1f, v));
+        boolean turned = DisplayPolicy.rotated(getContext(), guestDisplay);
+        fingerX[finger] = turned ? v : u;
+        fingerY[finger] = turned ? 1f - u : v;
+        link.touch(nanos, finger, phase, fingerX[finger], fingerY[finger]);
+    }
+
     private void send(long nanos, int finger, int phase, float px, float py) {
         float x, y;
         synchronized (lock) {
             x = (px - screen.left) / screen.width();
             y = (py - screen.top) / screen.height();
         }
-        fingerX[finger] = Math.max(0f, Math.min(1f, x));
-        fingerY[finger] = Math.max(0f, Math.min(1f, y));
-        link.touch(nanos, finger, phase, fingerX[finger], fingerY[finger]);
+        sendShown(nanos, finger, phase, x, y);
     }
 
     // ---- Android's back ----
@@ -749,7 +802,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         backEnding = false;
         backX = 0f;
         backY = panelY(touchY);
-        link.touch(0, f, PanelLink.DOWN, 0f, backY);  // at the rim: iOS sees a finger come in over the edge
+        sendShown(0, f, PanelLink.DOWN, 0f, backY);  // at the rim: iOS sees a finger come in over the edge
         backMove(touchX, touchY);
         return true;
     }
@@ -763,7 +816,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         backX = Math.max(0f, Math.min(1f, x));
         backY = panelY(touchY);
-        link.touch(0, backFinger, PanelLink.MOVE, backX, backY);
+        sendShown(0, backFinger, PanelLink.MOVE, backX, backY);
     }
 
     /**
@@ -781,9 +834,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             postDelayed(() -> {
                 if (backFinger != f || !backHeld()) return;
                 backX = from + (to - from) * step / BACK_END_STEPS;
-                link.touch(0, f, PanelLink.MOVE, backX, backY);
+                sendShown(0, f, PanelLink.MOVE, backX, backY);
                 if (step == BACK_END_STEPS) {
-                    link.touch(0, f, PanelLink.UP, backX, backY);
+                    sendShown(0, f, PanelLink.UP, backX, backY);
                     pointerOfFinger[f] = -1;
                     backFinger = -1;
                 }

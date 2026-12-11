@@ -13,7 +13,8 @@
 # a new Data volume; the staged copy is not needed afterwards. The first boot of that
 # volume is slow (data migration and the installation of the system apps: about ten minutes
 # in the app, at the Apple logo with a progress bar); later boots take under a minute to
-# the Home Screen. ANDROID_SERIAL selects the device.
+# the Home Screen. ANDROID_SERIAL selects the device; IDROID_DTREE the staged root's
+# device tree (scripts/boot.sh).
 set -e
 cd "$(dirname "$0")/.."
 IDROID_TARGET=app
@@ -46,10 +47,10 @@ if ! dsh "[ -e $D/root/private/var/.data-volume ]"; then
 fi
 scripts/build-fwprep.sh host
 rm -rf build/registry  # the registry, its version and the device tree, as the app keeps them
-build/host/fwprep registry -root build/registry work/fw/dt/d27ap.dtree
+build/host/fwprep registry -root build/registry "${IDROID_DTREE:-work/fw/dt/d27ap.dtree}"
 R=build/registry/System/Library/Caches/idroid
 dsh "mkdir -p $D/root/System/Library/Caches/idroid"
-for f in registry.bin registry.version DeviceTree; do dpush "$R/$f" "$D/root/System/Library/Caches/idroid/$f"; done
+for f in registry.bin registry.version DeviceTree model; do dpush "$R/$f" "$D/root/System/Library/Caches/idroid/$f"; done
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh
 # What the app's first-run guide would have the user do is done (the limit above, the

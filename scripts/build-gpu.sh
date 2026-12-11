@@ -33,6 +33,13 @@ DIST=$GPU_OUT/dist
 T=aarch64-linux-android
 
 build_lib() {
+    # A Mac with only the Command Line Tools has no Metal toolchain: the digest-checked
+    # metallibs committed in the sources, as a Linux build takes (gpu/README.md; the
+    # library's own opt-in, which a Mac with Xcode is left to ask for itself).
+    if [ "$(uname)" = Darwin ] && [ -z "${RVG_COMMITTED_METALLIBS:-}" ] &&
+        ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
+        export RVG_COMMITTED_METALLIBS=1
+    fi
     (cd "$RVG" &&
         cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
             --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&

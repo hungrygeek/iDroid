@@ -63,8 +63,9 @@ seconds = (b - a) / rate
 # Whole periods between rising zero crossings; one that is not a 440 Hz period is a break
 # in the sound (but for the first and last 50 ms, where the phone fades it in and out).
 rising = [i for i in range(a + 1, b) if left[i - 1] < 0 <= left[i]]
-pitch = (len(rising) - 1) * rate / (rising[-1] - rising[0])
 edge = rate // 20
+middle = [i for i in rising if a + edge < i < b - edge]  # the fades are not the tone
+pitch = (len(middle) - 1) * rate / (middle[-1] - middle[0])
 breaks = sum(1 for p, q in zip(rising, rising[1:])
              if a + edge < p and q < b - edge and abs((q - p) - rate / 440) > 3)
 ok = 3.8 < seconds < 4.2 and abs(pitch - 440) < 2 and breaks == 0

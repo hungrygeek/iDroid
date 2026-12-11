@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -94,6 +95,196 @@ func TestRefreshWithTruncatedRetainedTree(t *testing.T) {
 	}
 	if b, err := os.ReadFile(stamp); err != nil || string(b) != registryVersion {
 		t.Fatalf("stamp after fallback: %q, %v", b, err)
+	}
+}
+
+// A tree with the root's identity and the display pipes named: name plus children.
+func idTree(model, compatible string, pipes ...string) *dtNode {
+	dt := &dtNode{props: []dtProp{{name: "name", value: []byte("device-tree\x00")}}}
+	if model != "" {
+		dt.props = append(dt.props, dtProp{name: "model", value: []byte(model + "\x00")})
+	}
+	if compatible != "" {
+		dt.props = append(dt.props, dtProp{name: "compatible", value: []byte(compatible)})
+	}
+	for _, p := range pipes {
+		dt.children = append(dt.children, &dtNode{props: []dtProp{{name: "name", value: []byte(p + "\x00")}}})
+	}
+	return dt
+}
+
+func TestPlatformOf(t *testing.T) {
+	platform, model, compatible := platformOf(idTree("iPhone19,4", "V68AP\x00iPhone19,4\x00AppleARM\x00"))
+	if platform != "V68AP" || model != "iPhone19,4\x00" || compatible != "V68AP\x00iPhone19,4\x00AppleARM\x00" {
+		t.Errorf("Duo tree -> %q %q %q", platform, model, compatible)
+	}
+	platform, model, compatible = platformOf(idTree("iPhone14,7", "D27AP\x00iPhone14,7\x00AppleARM\x00"))
+	if platform != "D27AP" || model != "iPhone14,7\x00" || compatible != "D27AP\x00iPhone14,7\x00AppleARM\x00" {
+		t.Errorf("14 tree -> %q %q %q", platform, model, compatible)
+	}
+	// A tree without an identity is the first phone's.
+	for _, dt := range []*dtNode{idTree("", ""), idTree("iPhone19,4", ""), idTree("", "V68AP\x00")} {
+		platform, model, compatible = platformOf(dt)
+		if platform != "D27AP" || model != "iPhone14,7\x00" || compatible != "D27AP\x00iPhone14,7\x00AppleARM\x00" {
+			t.Errorf("bare tree -> %q %q %q", platform, model, compatible)
+		}
+	}
+}
+
+func platformProps(t *testing.T, dt *dtNode) (string, vDict) {
+	t.Helper()
+	r := buildRegistry(dt, false)
+	if len(r.children) != 2 {
+		t.Fatalf("%d root children", len(r.children))
+	}
+	p := r.children[0]
+	if p.name == "device-tree" {
+		p = r.children[1]
+	}
+	if p.class != "AppleARMPE" {
+		t.Fatalf("platform class %q", p.class)
+	}
+	return p.name, p.props
+}
+
+func TestPlatformNodeFromTree(t *testing.T) {
+	name, props := platformProps(t, idTree("iPhone19,4", "V68AP\x00iPhone19,4\x00AppleARM\x00", "disp0", "dispsec"))
+	if name != "V68AP" {
+		t.Errorf("platform %q", name)
+	}
+	check := func(key string, want value) {
+		t.Helper()
+		if got, _ := props.get(key); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v", key, got, want)
+		}
+	}
+	check("model", vData("iPhone19,4\x00"))
+	check("compatible", vData("V68AP\x00iPhone19,4\x00AppleARM\x00"))
+	check("IOPlatformSerialNumber", vStr("F2LXJ0NN0V68"))
+	check("IOPlatformUUID", vStr("6B0E3C9A-1680-4F2A-9C11-680A00000001"))
+
+	// The first phone's tree, and one without an identity: exactly as before.
+	for _, dt := range []*dtNode{
+		idTree("iPhone14,7", "D27AP\x00iPhone14,7\x00AppleARM\x00", "disp0"),
+		idTree("", "", "disp0"),
+	} {
+		name, props := platformProps(t, dt)
+		if name != "D27AP" {
+			t.Errorf("platform %q", name)
+		}
+		check = func(key string, want value) {
+			t.Helper()
+			if got, _ := props.get(key); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s = %#v, want %#v", key, got, want)
+			}
+		}
+		check("model", vData("iPhone14,7\x00"))
+		check("compatible", vData("D27AP\x00iPhone14,7\x00AppleARM\x00"))
+		check("IOPlatformSerialNumber", vStr("F2LXJ0NN0D27"))
+		check("IOPlatformUUID", vStr("6B0E3C9A-1D27-4F2A-9C11-D27A00000001"))
+	}
+}
+
+func countShims(n *regNode) int {
+	nShims := 0
+	if n.class == "IOMobileFramebufferShim" {
+		nShims++
+	}
+	for _, c := range n.children {
+		nShims += countShims(c)
+	}
+	return nShims
+}
+
+func TestFramebufferShimsPerPipe(t *testing.T) {
+	if n := countShims(buildRegistry(idTree("iPhone14,7", "D27AP\x00", "disp0"), false)); n != 1 {
+		t.Errorf("one pipe: %d shims", n)
+	}
+	if n := countShims(buildRegistry(idTree("iPhone19,4", "V68AP\x00", "disp0", "dispsec"), false)); n != 2 {
+		t.Errorf("two pipes: %d shims", n)
+	}
+	if n := countShims(buildRegistry(idTree("", ""), false)); n != 0 {
+		t.Errorf("no pipes: %d shims", n)
+	}
+}
+
+func TestDuoCornersAreSquare(t *testing.T) {
+	for _, c := range []struct {
+		pipes []string
+		want  []byte
+	}{
+		{[]string{"disp0", "dispsec"}, make([]byte, 16)},
+		{[]string{"disp0"}, bytes.Repeat([]byte{59}, 16)},
+	} {
+		dt := idTree("iPhone19,4", "V68AP\x00", c.pipes...)
+		dt.children = append(dt.children, &dtNode{props: []dtProp{
+			{name: "name", value: []byte("display0\x00")},
+			{name: "display-corner-radius", value: bytes.Repeat([]byte{59}, 16)},
+		}})
+		var got []byte
+		var find func(n *regNode)
+		find = func(n *regNode) {
+			if v, _ := n.props.get("display-corner-radius"); v != nil {
+				got = []byte(v.(vData))
+			}
+			for _, ch := range n.children {
+				find(ch)
+			}
+		}
+		find(buildRegistry(dt, false))
+		if !bytes.Equal(got, c.want) {
+			t.Errorf("%v: corner radius %v, want %v", c.pipes, got, c.want)
+		}
+	}
+}
+
+// A device tree's bytes: props then children, as parseDT reads them.
+func treeBytes(props []dtProp, children ...[]byte) []byte {
+	b := u32(uint32(len(props)))
+	b = append(b, u32(uint32(len(children)))...)
+	for _, p := range props {
+		name := make([]byte, 32)
+		copy(name, p.name)
+		b = append(b, name...)
+		b = append(b, u32(uint32(len(p.value)))...)
+		b = append(b, p.value...)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+	}
+	for _, c := range children {
+		b = append(b, c...)
+	}
+	return b
+}
+
+func TestInstallWritesModel(t *testing.T) {
+	duo := treeBytes([]dtProp{
+		{name: "name", value: []byte("device-tree\x00")},
+		{name: "model", value: []byte("iPhone19,4\x00")},
+		{name: "compatible", value: []byte("V68AP\x00iPhone19,4\x00AppleARM\x00")},
+	})
+	for _, tc := range []struct {
+		name, want string
+		tree       []byte
+	}{
+		{"duo", "iPhone19,4\n", duo},
+		{"no identity", "iPhone14,7\n", tinyTree()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tree := filepath.Join(t.TempDir(), "DeviceTree.im4p")
+			if err := os.WriteFile(tree, tc.tree, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := installRegistry(root, tree); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(root, registryDir, registryModel))
+			if err != nil || string(b) != tc.want {
+				t.Fatalf("model %q, %v", b, err)
+			}
+		})
 	}
 }
 
@@ -280,5 +471,81 @@ func TestMotionServicesAreThePhonesAlone(t *testing.T) {
 	}
 	if n := count(buildRegistry(tree("Watch7,1"), false)); n != 0 {
 		t.Errorf("watch: %d motion services, want none", n)
+	}
+}
+
+// One panel keeps the digitizer and framebuffer it has always had; the foldable's two
+// are tied panel by panel, with its hinge and device state, and it has the phones'
+// motion sensors and ringer besides.
+func TestDisplaysByPanel(t *testing.T) {
+	nodes := func(dt *dtNode) map[string]*regNode {
+		out := map[string]*regNode{}
+		var walk func(n *regNode)
+		walk = func(n *regNode) {
+			if n.class == "IOHIDEventDriver" || n.class == "IOMobileFramebufferShim" {
+				out[n.class+"/"+n.name] = n
+			}
+			for _, c := range n.children {
+				walk(c)
+			}
+		}
+		walk(buildRegistry(dt, false))
+		return out
+	}
+	hid := func(m map[string]*regNode, name string) *regNode { return m["IOHIDEventDriver/"+name] }
+	shim := func(m map[string]*regNode, name string) *regNode { return m["IOMobileFramebufferShim/"+name] }
+	prop := func(n *regNode, k string) value {
+		if n == nil {
+			return nil
+		}
+		v, _ := n.props.get(k)
+		return v
+	}
+
+	for _, tc := range []struct {
+		name string
+		dt   *dtNode
+	}{
+		{"phone", idTree("iPhone14,7", "D27AP\x00iPhone14,7\x00AppleARM\x00", "disp0")},
+		{"watch", idTree("Watch7,1", "N207SAP\x00Watch7,1\x00AppleARM\x00", "disp0")},
+	} {
+		m := nodes(tc.dt)
+		ts := hid(m, "touchscreen")
+		if ts == nil || prop(ts, "LocationID") != vNum(0) || prop(ts, "displayUUID") != nil ||
+			prop(ts, "iDroidDisplay") != nil || prop(ts, "Authenticated") != nil {
+			t.Errorf("%s: touchscreen %+v", tc.name, ts)
+		}
+		if prop(shim(m, "disp0"), "IOMFBUUID") != nil {
+			t.Errorf("%s: the one framebuffer gained a UUID", tc.name)
+		}
+		for _, name := range []string{"touchscreen1", "hinge", "device-state"} {
+			if hid(m, name) != nil {
+				t.Errorf("%s: a %s service", tc.name, name)
+			}
+		}
+	}
+
+	m := nodes(idTree("iPhone19,4", "V68AP\x00iPhone19,4\x00AppleARM\x00", "disp0", "dispsec"))
+	for i, tc := range []struct{ pipe, touch string }{{"disp0", "touchscreen"}, {"dispsec", "touchscreen1"}} {
+		ts, fb := hid(m, tc.touch), shim(m, tc.pipe)
+		if prop(ts, "iDroidDisplay") != vNum(i) || prop(ts, "LocationID") != vNum(i+1) ||
+			prop(ts, "displayUUID") == nil || prop(ts, "displayUUID") != prop(fb, "IOMFBUUID") {
+			t.Errorf("duo panel %d: digitizer %+v, framebuffer %+v", i, ts, fb)
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		page, usage uint64
+	}{
+		{"hinge", 0xFF0C, 0x21}, {"device-state", 0xFF0C, 0x1D},
+		{"devicemotion", 0xFF0C, 0x05}, {"orientation", 0x20, 0x8A}, {"ringer", 0x0B, 0x01},
+	} {
+		n := hid(m, tc.name)
+		if prop(n, "PrimaryUsagePage") != vNum(tc.page) || prop(n, "PrimaryUsage") != vNum(tc.usage) {
+			t.Errorf("duo %s: %+v", tc.name, n)
+		}
+	}
+	if prop(hid(m, "hinge"), "IOCFPlugInTypes") == nil || prop(hid(m, "device-state"), "IOCFPlugInTypes") == nil {
+		t.Error("duo: no SPU plug-in on the hinge or the device state")
 	}
 }

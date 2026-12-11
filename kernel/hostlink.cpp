@@ -48,6 +48,8 @@ constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
 constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
 constexpr uint32_t kDeviceMotionMagic = 0x4d444449;  // 'IDDM'
+constexpr uint32_t kDisplayMagic = 0x50444449;  // 'IDDP'
+constexpr uint32_t kHingeMagic = 0x47484449;    // 'IDHG'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -140,6 +142,15 @@ void* touch_main(void* arg) {
     } else if (magic == kWheelMagic) {
       in.kind = Input::kWheel;
       memcpy(&in.y, &w[0], 4);
+    } else if (magic == kDisplayMagic) {
+      in.kind = Input::kDisplay;
+      in.a = w[0];
+    } else if (magic == kHingeMagic) {
+      // Its own time, in the record: no 'IDTM' goes before a hinge sample.
+      in.kind = Input::kHinge;
+      memcpy(&in.x, &w[0], 4);
+      memcpy(&in.y, &w[1], 4);
+      memcpy(&in.time_ns, &w[2], 8);
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;

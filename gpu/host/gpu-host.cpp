@@ -499,7 +499,8 @@ class Host {
           break;
         case gpulink::kPresent:
           rp.scalars_out = 1;
-          rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0]);
+          rp.result = present(static_cast<uint32_t>(rq.in[0]), static_cast<uint32_t>(rq.in[1]),
+                              static_cast<uint32_t>(rq.in[2]), &rp.out[0]);
           break;
         case gpulink::kSurfaceRam:
           if (!surfaces_in_place_) {
@@ -2699,7 +2700,7 @@ class Host {
   //
   // The library reports a window draw against the control-ring sequence number of the
   // source it read. A late notice belongs to that present even if the surface ID is reused.
-  int32_t present(uint32_t surface, uint64_t* copied) {
+  int32_t present(uint32_t surface, uint32_t width, uint32_t height, uint64_t* copied) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
     if (surface == 0 || !display_out_->showing()) {
@@ -2708,6 +2709,18 @@ class Host {
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
+    // The other panel's canvas, where the phone has two: the window takes its size
+    // first, and the library is told, since the window's own size does not follow.
+    // Looked up, so a library built before the call still draws the first panel;
+    // another size then goes the panel link's way rather than fitted into its buffer.
+    using SetWindowSize = void (*)(uint32_t, uint32_t);
+    static const SetWindowSize set_window_size =
+        reinterpret_cast<SetWindowSize>(dlsym(RTLD_DEFAULT, "rvg_android_set_window_size"));
+    if (width && height && !set_window_size &&
+        (width != display_out_->width() || height != display_out_->height()))
+      return kIOReturnUnsupported;
+    if (!display_out_->resize(width, height)) return kIOReturnUnsupported;
+    if (width && height && set_window_size) set_window_size(width, height);
     const uint64_t seqno = post_present(surface);
     auto pending = copies_.emplace(seqno, false).first;
     display_out_->note_presented();

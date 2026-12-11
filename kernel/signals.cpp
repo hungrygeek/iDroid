@@ -2,6 +2,7 @@
 
 #include "signals.h"
 
+#include <asm/sigcontext.h>
 #include <cstdint>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -445,11 +446,24 @@ bool probe_hit(ucontext_t* uc) {
   for (int k = 0; k < g_nprobes; ++k) {
     Probe& p = g_probes[k];
     if (m.pc == p.addr && p.armed) {
-      logf("probe %#llx tid %d: x0 %#llx x1 %#llx x2 %#llx x3 %#llx x8 %#llx x9 %#llx x19 %#llx x20 %#llx lr %#llx",
+      uint64_t d0 = 0, d1 = 0;
+      for (auto* q = m.__reserved; q + sizeof(_aarch64_ctx) <= m.__reserved + sizeof m.__reserved;) {
+        auto* header = reinterpret_cast<_aarch64_ctx*>(q);
+        if (header->size < sizeof *header || (header->size & 15)) break;
+        if (header->magic == FPSIMD_MAGIC && header->size == sizeof(fpsimd_context)) {
+          auto* fp = reinterpret_cast<fpsimd_context*>(q);
+          d0 = fp->vregs[0];
+          d1 = fp->vregs[1];
+          break;
+        }
+        q += header->size;
+      }
+      logf("probe %#llx tid %d: x0 %#llx x1 %#llx x2 %#llx x3 %#llx x8 %#llx x9 %#llx x19 %#llx x20 %#llx lr %#llx d0 %#llx d1 %#llx",
            (unsigned long long)p.addr, static_cast<int>(gettid()), (unsigned long long)m.regs[0],
            (unsigned long long)m.regs[1], (unsigned long long)m.regs[2], (unsigned long long)m.regs[3],
            (unsigned long long)m.regs[8], (unsigned long long)m.regs[9], (unsigned long long)m.regs[19],
-           (unsigned long long)m.regs[20], (unsigned long long)m.regs[30]);
+           (unsigned long long)m.regs[20], (unsigned long long)m.regs[30], (unsigned long long)d0,
+           (unsigned long long)d1);
       if (p.reg >= 0) {
         uint64_t a = m.regs[p.reg] + p.off, v = 0, v2 = 0;
         if (vm::range_in_guest(a, 8)) memcpy(&v, reinterpret_cast<void*>(a), 8);

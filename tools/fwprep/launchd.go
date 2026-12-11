@@ -12,10 +12,11 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
-// launchdCoreKeepLabels changes so existing roots automatically re-prune from
-// launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v8\n"
+// Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions,
+// launchdCoreKeepLabels or what the prune keeps eager changes so existing roots
+// automatically re-prune from launchd.plist.orig on the next `fwprep data`. v9: the
+// foldable's locationd stays eager, past both v8 and the Duo branch's v6.
+const launchdPruneVersion = "p1-2-v9\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -272,7 +273,8 @@ var launchdDisabledLabels = []string{
 //	com.apple.locationd: CoreMotion's daemon. It serves apps' device motion (from the
 //	device motion HID service) and tells backboardd's orientation manager which way up the
 //	phone is held (from the device orientation one): without it the screen never turns with
-//	the phone and the Level does not move.
+//	the phone and the Level does not move. On the foldable its pose (hinge, device state) is
+//	what SpringBoard poses the displays by, and its job stays untouched (pruneLaunchdDocFor).
 //	com.apple.mobile.lockdown: lockdownd keeps the device's name (DeviceName in its
 //	data_ark.plist); Settings' About > Name sets it over /var/run/lockdown.sock, the local
 //	socket launchd makes for it, and without it a new name is not kept.
@@ -401,9 +403,9 @@ func pruneLaunchdCache(root string) error {
 	}
 
 	watch := isWatch(root)
-	pruneLaunchdDocFor(doc, watch)
+	pruneLaunchdDocFor(doc, watch, isFoldable(root))
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
-	// without them, whatever happens after this. (They are built for the phone's system.)
+	// without them, whatever happens after this. (They are built for the phones' system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
 		ownJobs(root, lds)
 	}
@@ -455,7 +457,13 @@ func isWatch(root string) bool {
 	return sv.ProductName == "Watch OS"
 }
 
-// disabledLabels are the labels disabled on the root's kind of device.
+// isFoldable says whether the root's phone folds, by the model its registry was made
+// for (registry.go): the Duo, the one phone here with a hinge. A root without the stamp
+// was made before there was one, and is the first phone's.
+func isFoldable(root string) bool { return rootModel(root) == "iPhone19,4" }
+
+// disabledLabels are the labels disabled on the root's kind of device. Both phones keep
+// locationd (launchdReenabledLabels); a watch alone has it off.
 func disabledLabels(watch bool) []string {
 	if !watch {
 		return launchdDisabledLabels
@@ -469,9 +477,9 @@ func disabledLabels(watch bool) []string {
 	return append(out, watchDisabledLabels...)
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+func pruneLaunchdDocFor(doc map[string]any, watch, foldable bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch) {
@@ -483,7 +491,11 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
+			// The foldable's locationd untouched, as its boot was made with it: the pose
+			// SpringBoard displays by is there from the start, not on demand. The other
+			// phone's starts on demand, and a watch's is disabled below.
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) ||
+				(foldable && label == "com.apple.locationd") {
 				continue
 			}
 			if disabled[label] {

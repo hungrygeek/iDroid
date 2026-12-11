@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
-// with host counts for CPUs and memory, and the device and system of the root (identity.h).
+// sysctl: the values the root's device on its system reports, with host counts for
+// CPUs and memory. A phone's come from its model (kernel/model.h); another root's,
+// from the identity fwprep wrote for it (identity.h).
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -14,6 +15,7 @@
 #include "identity.h"
 #include "log.h"
 #include "memobj.h"
+#include "model.h"
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
@@ -53,6 +55,23 @@ Value str(const char* s) { return {T::kStr, s}; }
 Value i32(int64_t v) { return {T::kI32, nullptr, v}; }
 Value i64(int64_t v) { return {T::kI64, nullptr, v}; }
 
+// The root's device: a phone is in the model table, and a phone root prepared before
+// identity files (or the iPhone 14's, which has none) reads as a phone there too.
+const char* machine() {
+  return identity::phone() ? model::current().device : identity::get().machine;
+}
+const char* board() { return identity::phone() ? model::current().board : identity::get().board; }
+const char* target_type() {
+  return identity::phone() ? model::current().target_type : identity::get().target_type;
+}
+const char* kern_version() {
+  return identity::phone() ? model::current().kern_version : identity::get().kern_version;
+}
+const char* os_build() {
+  return identity::phone() ? model::current().build : identity::get().os_build;
+}
+int32_t cpu_subtype() { return identity::phone() ? model::current().cpu_subtype : 2; }
+
 struct timeval32x { int64_t sec; int32_t usec; int32_t pad; };
 timeval32x g_boottime;
 const timeval32x kZeroTimeval{};
@@ -61,7 +80,7 @@ const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
-    {"kern.version", {1, 4}, [] { return str(identity::get().kern_version); }},
+    {"kern.version", {1, 4}, [] { return str(kern_version()); }},
     {"kern.maxvnodes", {1, 5}, [] { return i32(150000); }},
     {"kern.maxproc", {1, 6}, [] { return i32(2000); }},
     {"kern.maxfiles", {1, 7}, [] { return i32(150000); }},
@@ -73,7 +92,7 @@ const Entry kEntries[] = {
     {"kern.maxfilesperproc", {1, 29}, [] { return i32(10240); }},
     {"kern.maxprocperuid", {1, 30}, [] { return i32(1000); }},
     {"kern.usrstack64", {1, 59}, [] { return i64(0x170000000); }},
-    {"kern.osversion", {1, 65}, [] { return str(identity::get().os_build); }},
+    {"kern.osversion", {1, 65}, [] { return str(os_build()); }},
     {"kern.osproductversion", {0}, [] { return str(identity::get().os_version); }},
     {"kern.osproductversioncompat", {0}, [] { return str(identity::get().os_version); }},
     {"kern.osreleasetype", {0}, [] { return str("User"); }},
@@ -103,9 +122,10 @@ const Entry kEntries[] = {
     {"kern.bootargs", {0}, [] { return str(""); }},
     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
     {"kern.dyld_flags", {0}, [] { return i64(0); }},
+    {"kern.grade_cputype", {0}, [] { return i32(0); }},  // answered by grade_cputype below
     {"hw.osenvironment", {0}, [] { return str(""); }},
-    {"hw.target", {0}, [] { return str(identity::get().board); }},
-    {"hw.jetsam_properties_product_type", {0}, [] { return str(identity::get().target_type); }},
+    {"hw.target", {0}, [] { return str(board()); }},
+    {"hw.jetsam_properties_product_type", {0}, [] { return str(target_type()); }},
     {"hw.ephemeral_storage", {0}, [] { return i32(0); }},
     {"hw.features.allows_security_research", {0}, [] { return i32(0); }},
     {"security.mac.lockdown_mode_state", {0}, [] { return i32(0); }},
@@ -114,8 +134,8 @@ const Entry kEntries[] = {
     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
     {"kern.bootobjectspath", {0}, [] { return str(""); }},
     {"kern.memorystatus_level", {0}, [] { return i32(80); }},
-    {"hw.machine", {6, 1}, [] { return str(identity::get().machine); }},
-    {"hw.model", {6, 2}, [] { return str(identity::get().board); }},
+    {"hw.machine", {6, 1}, [] { return str(machine()); }},
+    {"hw.model", {6, 2}, [] { return str(board()); }},
     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
     {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
@@ -129,7 +149,7 @@ const Entry kEntries[] = {
     {"hw.logicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
-    {"hw.cpusubtype", {0}, [] { return i32(2); }},
+    {"hw.cpusubtype", {0}, [] { return i32(cpu_subtype()); }},
     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
     {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(0xda33d83du)); }},
     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
@@ -139,8 +159,8 @@ const Entry kEntries[] = {
     {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
     {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
     {"hw.pagesize32", {0}, [] { return i64(16384); }},
-    {"hw.targettype", {0}, [] { return str(identity::get().target_type); }},
-    {"hw.product", {0}, [] { return str(identity::get().machine); }},
+    {"hw.targettype", {0}, [] { return str(target_type()); }},
+    {"hw.product", {0}, [] { return str(machine()); }},
     {"hw.nperflevels", {0}, [] { return i32(1); }},
     {"hw.perflevel0.physicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.perflevel0.logicalcpu", {0}, [] { return i32(ncpu()); }},
@@ -307,6 +327,30 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
   return Sys::ok();
 }
 
+// kern.grade_cputype: libdyld asks what this phone can run, a cpu type and subtype
+// in and a grade out, 0 for unusable. Without it the Duo's arm64e_x1 apps all
+// grade 0 and SpringBoard calls them out of date.
+Sys grade_cputype(const uint64_t* a) {
+  uint32_t type = 0, subtype = 0;
+  if (a[4] && a[5] >= 8 &&
+      !(copy_in(&type, a[4], 4) && copy_in(&subtype, a[4] + 4, 4)))
+    return Sys::fail(d::EFAULT_);
+  subtype &= 0xFFFFFF;
+  int32_t grade = 0;
+  if (type == 0x0100000C) {
+    const int32_t native = cpu_subtype();
+    if (static_cast<int32_t>(subtype) == native) grade = 10;
+    else if (subtype == 2 && native > 2) grade = 9;  // arm64e on an x1 phone
+    else if (subtype <= 1) grade = 8;                 // plain arm64
+  }
+  if (a[2] && !copy_out(a[2], &grade, 4)) return Sys::fail(d::EFAULT_);
+  if (a[3]) {
+    uint64_t l = 4;
+    if (!copy_out(a[3], &l, 8)) return Sys::fail(d::EFAULT_);
+  }
+  return Sys::ok();
+}
+
 }  // namespace
 
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
@@ -382,6 +426,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
     return Sys::fail(d::ENOENT_);
   }
+  if (!strcmp(e->name, "kern.grade_cputype")) return grade_cputype(a);
   if (a[4]) return Sys::ok();  // writes are accepted and ignored
   return read_value(*e, a[2], a[3]);
 }
@@ -391,6 +436,7 @@ Sys sysctlbyname(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
   const char* nm = reinterpret_cast<const char*>(a[0]);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
+  if (a[1] == 18 && !memcmp(nm, "kern.grade_cputype", 18)) return grade_cputype(a);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
     Dyn* dv = dyn_find(nm, a[1]);

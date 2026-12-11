@@ -166,6 +166,7 @@ std::string g_host;
 std::mutex g_plain_lock;
 std::vector<int> g_plain;
 int g_plain_pid = 0;
+std::mutex g_display_lock;  // the display's one connection (display_call)
 
 // The surface RAM's file here: -1 before the first ask, -2 where the host has none.
 std::mutex g_ram_lock;
@@ -533,6 +534,7 @@ void reset_after_fork() {
   // nothing while the parent holds them, and its window's range is free again.
   new (&g_lock) std::mutex();
   new (&g_plain_lock) std::mutex();
+  new (&g_display_lock) std::mutex();
   new (&g_ram_lock) std::mutex();
   if (g_host.empty()) {
     g_slot = -1;  // the parent's, by its pid in the table
@@ -715,12 +717,14 @@ void event_port_gone(uint64_t name) {
 }
 
 namespace {
-// The display's connection to the host: the thread that shows swaps is its only user.
+// The display's connection to the host: the thread that shows swaps, and the host
+// link's where it puts a newly live panel's last picture up. One call at a time.
 int g_display_fd = -1;
 int g_display_pid = 0;
 
 int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
   if (g_host.empty()) return kIOReturnUnsupported;
+  std::lock_guard<std::mutex> hold(g_display_lock);
   if (g_display_pid != getpid()) {  // a fork's child: the parent's connection is not its own
     if (g_display_fd >= 0) ::close(g_display_fd);
     g_display_fd = -1;
@@ -743,9 +747,9 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
-bool present_surface(uint32_t surface, bool* copied) {
+bool present_surface(uint32_t surface, bool* copied, uint32_t width, uint32_t height) {
   uint64_t out = 0;
-  const bool shown = display_call(gpulink::kPresent, {surface}, &out) == 0;
+  const bool shown = display_call(gpulink::kPresent, {surface, width, height}, &out) == 0;
   if (copied) *copied = shown && out == 1;
   return shown;
 }

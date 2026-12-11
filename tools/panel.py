@@ -9,6 +9,8 @@
   tools/panel.py swipe 0.5 0.98 0.5 0.4 [seconds]
   tools/panel.py key power|volup|voldown|home   # press and release a button (home: a watch's crown)
   tools/panel.py crown 200                 # turn a watch's Digital Crown (negative: the other way)
+  tools/panel.py display 0|1|auto          # which guest display is live (a two-panel phone)
+  tools/panel.py hinge 120                 # the hinge angle; hinge 0 180 [seconds] sweeps it
   tools/panel.py wake                      # press the side button if the panel is off
   tools/panel.py watch DIR [seconds]       # saves every frame received meanwhile
   tools/panel.py rec swipe ... save DIR 5  # every 5th frame presented during the actions
@@ -31,6 +33,8 @@ import zlib
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 WHEEL = 0x52434449
 SENSOR_RATE = 0x52534449
+DISPLAY = 0x50444449
+HINGE = 0x47484449
 AUDIO = 0x55414449
 
 
@@ -261,6 +265,28 @@ def main(argv):
             for w, h, seq, px in kept[::every]:
                 write_png(f"{out}/frame-{seq:05d}.png", w, h, px)
             print(f"{out}: {len(kept)} frames, {len(kept[::every])} saved")
+        elif cmd == "display":
+            index = 0xFFFFFFFF if argv[i + 1] == "auto" else int(argv[i + 1])
+            s.sendall(struct.pack("<5I", DISPLAY, index, 0, 0, 0))
+            acted = True
+            i += 2
+        elif cmd == "hinge":  # angle, or from to [seconds]: a sensor's continuous readings
+            nums = []
+            i += 1
+            while i < len(argv) and len(nums) < 3 and argv[i].replace(".", "").replace("-", "").isdigit():
+                nums.append(float(argv[i]))
+                i += 1
+            if len(nums) == 1:
+                s.sendall(struct.pack("<I2fQ", HINGE, nums[0], 0.0, 0))
+            else:
+                a, b = nums[0], nums[1]
+                dur = nums[2] if len(nums) > 2 else 1.5
+                steps = max(2, int(dur / 0.008))
+                for k in range(steps + 1):
+                    s.sendall(struct.pack("<I2fQ", HINGE, a + (b - a) * k / steps,
+                                          (b - a) / dur if k < steps else 0.0, 0))
+                    time.sleep(dur / steps)
+            acted = True
         elif cmd == "sleep":
             time.sleep(float(argv[i + 1]))
             i += 2

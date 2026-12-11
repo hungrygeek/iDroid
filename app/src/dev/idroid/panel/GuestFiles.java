@@ -119,7 +119,10 @@ final class GuestFiles {
     private static void registry(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
-        File tree = new File(FirmwareDownload.dir(c), Device.current(c).deviceTree());
+        // The installed root's model (a Duo's tree is in its own firmware directory; a
+        // watch's is Device.WATCH's, under its home).
+        FirmwareDownload.Model model = FirmwareDownload.installedModel(c);
+        File tree = new File(FirmwareDownload.dir(c, model), model.treeName());
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());

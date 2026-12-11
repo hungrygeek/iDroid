@@ -124,10 +124,10 @@ public final class DownloadService extends Service {
         int permille;
         if (install) {
             FirmwareInstall.Status i = FirmwareInstall.status;
-            permille = (int) (i.done * 1000 / FirmwareInstall.total());
+            permille = (int) (i.done * 1000 / FirmwareInstall.total(this));
             text = SetupActivity.installStep(this) + " · " + permille / 10 + " %";
             if (i.rate > 0)
-                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total() - i.done) / i.rate)));
+                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total(this) - i.done) / i.rate)));
         } else {
             permille = (int) (s.done * 1000 / FirmwareDownload.total(this));
             text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.total(this)));

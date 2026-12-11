@@ -70,6 +70,8 @@
     <string name="vendor_hint">部分手机（小米、华为、OPPO、vivo 等）还需要在系统的应用设置中允许 iDroid 自启动和后台运行。</string>
 
     <string name="firmware_title">iOS 固件</string>
+    <string name="firmware_experimental">实验性</string>
+    <string name="firmware_duo_hint">Duo 移植仍在调试中：部分硬件可能缺失，启动也可能不稳定。iPhone 14 系统是正式支持的版本。</string>
     <string name="firmware_body">适用于 %3$s 的 %5$s %1$s（%2$s），来自 Apple 的服务器：只下载 iDroid 用到的部分，共 %4$s。</string>
     <string name="firmware_installed">固件已安装。</string>
     <string name="firmware_metered">当前是计费网络（移动数据？），下载量为 %1$s。</string>
@@ -123,7 +125,7 @@
     <string name="local_open">打开本地 IPSW</string>
     <string name="local_install">正在从本地 IPSW 准备系统</string>
     <string name="local_cancel">取消准备</string>
-    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
+    <string name="local_hint">请选择手机本地受支持的原始 iPhone IPSW；应用会自动识别机型。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
 
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
@@ -144,6 +146,9 @@
     <string name="settings_logs_detail">iOS、GPU 和安装过程的日志，打包成 ZIP 文件</string>
     <string name="logs_collecting">正在收集日志…</string>
     <string name="logs_failed">收集日志失败：%1$s</string>
+    <string name="settings_native_canvas">Fold 8 原生画布</string>
+    <string name="settings_native_canvas_on">开：下次启动时 iOS 使用整个屏幕</string>
+    <string name="settings_native_canvas_off">关：Duo 原厂几何，比例不同时有黑边</string>
     <string name="settings_about">关于</string>
     <string name="settings_licenses">开源许可</string>
     <string name="about_body">iDroid 在一个 Android App 里运行 iPhone 的系统 iOS，直接跑在这台设备的处理器上。</string>

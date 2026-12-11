@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 2000;
 
     private PanelLink link;
+    private HingeLink hinge;
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
@@ -328,6 +329,8 @@ public final class MainActivity extends Activity {
                 panel.clearFailure();  // a new system: the failure the last boot ended with is not its own
             if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
         }, "boot").start();
+        hinge = new HingeLink(startLink);
+        hinge.start(this);  // a Duo guest on a foldable: the continuous hinge angle (kept for the link's connect)
         try { camera = new CameraLink(this); }
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
         haptics = HapticLink.open(this);
@@ -434,6 +437,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (hinge != null) { hinge.stop(); hinge = null; }
         if (camera != null) { camera.close(); camera = null; }
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);

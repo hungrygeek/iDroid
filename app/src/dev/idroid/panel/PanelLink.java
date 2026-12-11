@@ -13,8 +13,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * The client end of ikernel's panel link (kernel/hostlink.h): frames, the panel's power
- * state and the motion sensors iOS wants come in, touches, button changes and the sensors'
- * samples (MotionSensors) go out. Reconnects for as long as it runs.
+ * state and the motion sensors iOS wants come in, touches, button changes, the sensors'
+ * samples (MotionSensors) and, for a Duo, which display is live and the hinge angle
+ * (HingeLink) go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
     /** The port a system serves the link on unless another program has it (Kernel.panelPort). */
@@ -29,6 +30,8 @@ final class PanelLink {
     private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
     private static final int SENSOR = 0x4E534449;       // 'IDSN'
     private static final int DEVICE_MOTION = 0x4D444449;  // 'IDDM'
+    private static final int DISPLAY = 0x50444449;  // 'IDDP'
+    private static final int HINGE = 0x47484449;  // 'IDHG'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
@@ -55,6 +58,8 @@ final class PanelLink {
     private volatile Socket socket;
     private long touchTime;  // the time the server has for the touches and samples that follow
     private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
+    private volatile int display = -1;  // guest display on the live screen; -1: not said
+    private volatile float hinge = Float.NaN;  // last hinge angle, for a reconnected guest
     private Thread reader, writer;
 
     PanelLink(Listener listener, android.content.Context context) {
@@ -129,6 +134,18 @@ final class PanelLink {
         }
     }
 
+    /** Which guest display is on the host's live screen (a Duo's two panels). */
+    void display(int index) {
+        display = index;
+        send(packet(DISPLAY).putInt(index).putInt(0).putInt(0).putInt(0));
+    }
+
+    /** The hinge sensor, continuously: degrees (0 closed, 180 flat), degrees a second, when. */
+    void hinge(float degrees, float velocity, long nanos) {
+        hinge = degrees;
+        send(packet(HINGE).putFloat(degrees).putFloat(velocity).putLong(nanos));
+    }
+
     void key(int usage, boolean down) {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
@@ -173,6 +190,9 @@ final class PanelLink {
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
                 sendRinger();
+                // The real angle first, so the guest does not snap it to an end for the display.
+                if (!Float.isNaN(hinge)) send(packet(HINGE).putFloat(hinge).putFloat(0).putLong(0));
+                if (display >= 0) send(packet(DISPLAY).putInt(display).putInt(0).putInt(0).putInt(0));
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());

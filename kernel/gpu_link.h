@@ -56,6 +56,9 @@ enum Op : uint32_t {
   kEventSignal = 10,
   // Shows the surface in[0] names (an IOSurface's id, as the textures made of it name it) on
   // the display, from the GPU's own picture of it, with no copy (kernel/display_link.h).
+  // in[1] and in[2] are its pixels (0: not said): a phone with two panels swaps canvases of
+  // different sizes, and the host's one window takes the size of what it is about to show,
+  // so no picture is aspect-fit into another panel's buffer.
   // kIOReturnUnsupported where nothing takes the host's pictures now: the caller shows the
   // surface's pages itself. out[0] is 1 where the picture is in the display's own buffer as
   // the call returns (the host's window drew it, a copy on the GPU, ordered before any work

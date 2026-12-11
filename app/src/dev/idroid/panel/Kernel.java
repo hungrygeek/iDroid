@@ -87,7 +87,8 @@ final class Kernel {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
         }
-        cmd.addAll(extra);
+        cmd.addAll(DisplayPolicy.canvasArgs(c));  // a Duo's Fold 8 canvases, where that setting is on
+        cmd.addAll(extra);  // ikernel.args: debug arguments may override the canvas
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {

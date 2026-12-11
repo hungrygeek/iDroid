@@ -25,6 +25,11 @@ func cameraCmd(args []string) error {
 	if len(args) != 3 {
 		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json")
 	}
+	// The profile is the D27's: another root (the Duo, a watch) has no camera
+	// here yet, and a D27 profile shipped in its firmware is not its own.
+	if m := rootModel(args[0]); m != "" && m != phoneDevice {
+		return nil
+	}
 	var lenses map[string]cameraLens
 	inventory, err := os.ReadFile(args[2])
 	if err != nil {

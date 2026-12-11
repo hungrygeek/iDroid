@@ -15,11 +15,16 @@ type ipswMember struct {
 	stored bool
 }
 
+// membersFor are a phone's members (firmwareSet.members, install.go): the device tree,
+// the OS cryptex, ExclaveOS where there is one, and the System volume.
+func membersFor(m *firmwareModel) []ipswMember { return m.asSet().members() }
+
 type localIPSW struct {
-	source  io.ReaderAt
-	size    int64
-	members map[string]*zip.File
-	tree_   string // the device tree's member
+	source   io.ReaderAt
+	size     int64
+	members  map[string]*zip.File
+	tree_    string // the device tree's member
+	firmware firmwareSet
 }
 
 func openLocalIPSW(f *os.File, fw firmwareSet) (*localIPSW, error) {
@@ -27,17 +32,38 @@ func openLocalIPSW(f *os.File, fw firmwareSet) (*localIPSW, error) {
 	if err != nil {
 		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
 	}
-	if size != fw.ipswSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, fw.ipswSize)
+	fw, err = localFirmware(fw, size)
+	if err != nil {
+		return nil, err
 	}
-	return parseLocalIPSW(f, size, fw.members())
+	a, err := parseLocalIPSW(f, size, fw.members())
+	if err != nil {
+		return nil, err
+	}
+	a.firmware = fw
+	return a, nil
+}
+
+// localFirmware is the firmware a local IPSW of size holds, for an install of fw. A phone
+// archive says which phone it holds, by its size (the phones' differ), whichever phone
+// was selected: the root's model stamp then says which it was. Everything else must be the
+// selected device's own, as it was: a watch's archive for a phone, or a phone's for the
+// watch, is the wrong IPSW, not another install.
+func localFirmware(fw firmwareSet, size int64) (firmwareSet, error) {
+	if size == fw.ipswSize {
+		return fw, nil
+	}
+	if m := modelByIPSWSize(size); m != nil && modelByDevice(fw.device) != nil {
+		return m.asSet(), nil
+	}
+	return fw, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, fw.ipswSize)
 }
 func parseLocalIPSW(source io.ReaderAt, size int64, members []ipswMember) (*localIPSW, error) {
 	z, err := zip.NewReader(source, size)
 	if err != nil {
 		return nil, err
 	}
-	a := &localIPSW{source, size, map[string]*zip.File{}, members[0].name}
+	a := &localIPSW{source: source, size: size, members: map[string]*zip.File{}, tree_: members[0].name}
 	for _, m := range members {
 		for _, f := range z.File {
 			if f.Name != m.name {

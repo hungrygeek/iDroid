@@ -50,18 +50,32 @@ type codePatch struct {
 
 func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&0x3FFFFFF) }
 
-// Code patches, by unslid address (a patch already made is left; expect, where given, is
-// what must be there otherwise). New ones go here; `fwprep cache -patch-only` adds them to
-// a prepared cache.
-var codePatches = []codePatch{
-	// QuartzCore: no Metal device exists, so the window server composites in software.
-	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
-	// (the CPU renderer every server carries); render_update/render_surface take whatever
-	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
-	// kernel/loader.cpp.)
-	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
-	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
-	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+// Code patches, by firmware build, each by unslid address (a patch already made is
+// left; expect, where given, is what must be there otherwise). New ones go under their
+// build; `fwprep cache -patch-only` adds them to a prepared cache.
+var codePatches = map[string][]codePatch{
+	"24B156": {
+		// QuartzCore: no Metal device exists, so the window server composites in software.
+		// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
+		// (the CPU renderer every server carries); render_update/render_surface take whatever
+		// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
+		// kernel/loader.cpp.)
+		{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
+		// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
+		{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	},
+	"24B91034": {
+		// The Duo's same two, from its own cache's symbols (docs/duo.md). Their
+		// prologues are PACIBSPPC, which plainX1 has already made a NOP by the time
+		// the patches are made, so that is what is expected and restored.
+		{0x18428D57C, []uint32{insnNop}, []uint32{branch(0x18428D57C, 0x1845F3BCC)}},
+		{0x18463BC0C, []uint32{insnNop, 0xA9BE4FF4}, []uint32{0xD2800000, 0xD65F03C0}},
+	},
+}
+
+// codePatchesFor returns the build's patches, or none where it has no entry yet.
+func codePatchesFor(build string) []codePatch {
+	return codePatches[build]
 }
 
 var le = binary.LittleEndian
@@ -243,6 +257,38 @@ func plainLdapr(w uint32) uint32 {
 	return ldar | w&0xC00003FF
 }
 
+// plainX1 is an arm64e_x1 instruction's plain form, or 0 where w is none of them. The
+// Duo's cache is dyld_v1arm64ex1: FEAT_PAuth_LR (PACIBSPPC in most prologues, its
+// AUT/RET in the epilogues), FEAT_CPA checked pointer arithmetic, and FEAT_CSSC.
+// With the address keys off and canonical pointers, as ikernel runs them, the first
+// two are the plain return and arithmetic below, on every host: a phone or emulator
+// without the features would otherwise trap in most functions. CSSC has no one plain
+// instruction and is left: hosts that have it run it, ikernel does it in software
+// where they do not (kernel/isa_compat.cpp), as it does these outside the cache.
+// Encodings from the assembler (clang -march=armv9.5-a+pauth-lr+cpa+cssc).
+func plainX1(w uint32) uint32 {
+	switch {
+	case w&0xFFFFC000 == 0xDAC18000: // PAC(NB)I{A,B}SPPC and their DAC1 kin
+		return insnNop
+	case w&0xFFC0001F == 0xF380001F: // AUTI{A,B}SPPC
+		return insnNop
+	case w&0xFFC0001F == 0x5500001F, w == 0xD65F0BF0, w == 0xD65F0FF0: // RETA{A,B}SPPC, RETA{A,B}SP
+		return insnRet
+	case w&0xFFE0E000 == 0x9A002000, w&0xFFE0E000 == 0xDA002000: // ADDPT/SUBPT Xd, Xn, Xm, lsl #s
+		if w&0x1F == 31 || (w>>5)&0x1F == 31 {
+			return 0 // SP: no shifted-register ADD takes it; ikernel does it in software
+		}
+		base := uint32(0x8B000000) // ADD shifted register
+		if w>>31 != 0 && w&0x40000000 != 0 {
+			base = 0xCB000000 // SUB
+		}
+		return base | w&0x001F0000 | (w>>10&7)<<10 | w&0x3FF
+	case w&0xFFE00000 == 0x9B600000: // MADDPT/MSUBPT
+		return w &^ 0x00600000
+	}
+	return 0
+}
+
 // plainPauth is w's plain form, or 0 where w is none of the rewritten ones.
 func plainPauth(w uint32) uint32 {
 	switch {
@@ -336,6 +382,9 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 				for off := from; off+4 <= from+ssize; off += 4 {
 					w := le.Uint32(b[off:])
 					p := plainPauth(w)
+					if p == 0 {
+						p = plainX1(w)
+					}
 					if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
 						p = insnNop
 					}
@@ -394,32 +443,44 @@ var watchCodePatches = []codePatch{
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
-// every other cache gets codePatches, which fail on a cache they were not made for.
+// every other cache gets its build's codePatches, which fail on a cache they were not
+// made for. The phones need no restoreFile: ikernel knows the words their patches replaced.
 var patchesByCache = map[string][]codePatch{
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 }
 
-// selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
-func selectCodePatches(dir string) {
-	activePatches = codePatches
+// selectCodePatches chooses the patches for the cache in dir, for the calls that follow:
+// a cache with a list of its own by its UUID, whatever build was named (the watch's,
+// whose install names no build), and otherwise build's phone patches. No build is the
+// default phone's; a build with no entry yet has none.
+func selectCodePatches(dir, build string) {
+	if build == "" {
+		build = defaultModel.Build
+	}
+	activePatches = codePatchesFor(build)
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
-	if err != nil {
+	// The main file: a phone's or watch's arm64e, or the Duo's arm64e_x1.
+	for _, name := range []string{"dyld_shared_cache_arm64e", "dyld_shared_cache_arm64e_x1"} {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		uuid := make([]byte, 16)
+		_, err = f.ReadAt(uuid, 0x58)
+		f.Close()
+		if err != nil {
+			return
+		}
+		if p, ok := patchesByCache[fmt.Sprintf("%x", uuid)]; ok {
+			activePatches = p
+			replaced.Lock()
+			replaced.uuid = fmt.Sprintf("%x", uuid)
+			replaced.words = map[uint64]uint32{}
+			replaced.Unlock()
+		}
 		return
-	}
-	defer f.Close()
-	uuid := make([]byte, 16)
-	if _, err := f.ReadAt(uuid, 0x58); err != nil {
-		return
-	}
-	if p, ok := patchesByCache[fmt.Sprintf("%x", uuid)]; ok {
-		activePatches = p
-		replaced.Lock()
-		replaced.uuid = fmt.Sprintf("%x", uuid)
-		replaced.words = map[uint64]uint32{}
-		replaced.Unlock()
 	}
 }
 
@@ -529,7 +590,7 @@ func saveRestoreFiles(dir string) error {
 	return saveAppsRestore(dir)
 }
 
-var activePatches = codePatches
+var activePatches = codePatchesFor(defaultModel.Build)
 
 // applyCodePatches makes the code patches in b. The patches that are not made already
 // are all checked before any is made: one that does not fit (a cache they were not made
@@ -626,9 +687,10 @@ func hostHWCap(bit uint64) bool {
 }
 
 // prepareCache prepares the cache files in dir in place and deletes what the device has no
-// use for (the symbols, the atlas).
-func prepareCache(dir string, o Options, progress func(done, total int)) error {
-	selectCodePatches(dir)
+// use for (the symbols, the atlas). build selects a phone's code patches; a cache with
+// a list of its own is taken by its UUID (selectCodePatches).
+func prepareCache(dir, build string, o Options, progress func(done, total int)) error {
+	selectCodePatches(dir, build)
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -732,8 +794,8 @@ func mapFile(path string, fn func(b []byte) error) error {
 }
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
-func patchCache(dir string) error {
-	selectCodePatches(dir)
+func patchCache(dir, build string) error {
+	selectCodePatches(dir, build)
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -758,8 +820,8 @@ func patchCache(dir string) error {
 // A watch's root prepared by an older fwprep gets the code patches added since, before a
 // boot (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does,
 // once for each version of the list (a patch already made is left). The Data volume is not
-// touched. The phone's roots are left as they are: their list has no patch that a root made
-// by an older fwprep lacks and needs.
+// touched. The phones' roots are left as they are: their lists have no patch that a root
+// made by an older fwprep lacks and needs.
 const watchCachePatchVersion = "2\n" // 1: the empty face gallery; 2: appsRestoreFile
 
 func refreshWatchCachePatches(root string) error {
@@ -774,7 +836,7 @@ func refreshWatchCachePatches(root string) error {
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == watchCachePatchVersion {
 		return nil
 	}
-	if err := patchCache(dir); err != nil {
+	if err := patchCache(dir, ""); err != nil { // the watch's list, by the cache's UUID
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
@@ -787,7 +849,8 @@ func refreshWatchCachePatches(root string) error {
 // system has them (APFS: only the blocks the preparation changes take space), for
 // prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
 // what other tools leave beside them (ipsw's .a2s).
-var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+// The Duo's is dyld_shared_cache_arm64e_x1 and its subcaches (plainX1).
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
 func cloneCache(src, dir string) error {
 	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
@@ -820,6 +883,7 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	build := fl.String("build", defaultModel.Build, "the firmware build, for the code patches (codePatches)")
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
@@ -829,12 +893,12 @@ func cacheCmd(args []string) error {
 	}
 	dir := fl.Arg(0)
 	if *patchOnly {
-		return patchCache(dir)
+		return patchCache(dir, *build)
 	}
 	if *from != "" {
 		if err := cloneCache(*from, dir); err != nil {
 			return err
 		}
 	}
-	return prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	return prepareCache(dir, *build, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
 }
