@@ -360,7 +360,10 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef driver, AudioObjectI
   const Float64 ticks_per_period = gHostTicksPerFrame * kPeriodFrames;
   pthread_mutex_lock(&gLock);
   UInt64 now = mach_absolute_time();
-  if (gAnchorHostTime + (UInt64)((gPeriods + 1) * ticks_per_period) <= now) ++gPeriods;
+  // Every period that has passed, not one a call: where the host is slow and the
+  // HAL asks late, a clock that only catches up one period at a time lags for
+  // good, and the HAL resamples the mix flat.
+  if (now > gAnchorHostTime) gPeriods = (UInt64)((now - gAnchorHostTime) / ticks_per_period);
   *outSampleTime = (Float64)(gPeriods * kPeriodFrames);
   *outHostTime = gAnchorHostTime + (UInt64)(gPeriods * ticks_per_period);
   *outSeed = 1;

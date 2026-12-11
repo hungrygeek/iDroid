@@ -17,6 +17,7 @@
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
+#include "model.h"
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
@@ -38,7 +39,8 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
+          "[--panel-port N] [--refresh HZ] [--canvas PIPE=WxH]... "
+          "[--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
@@ -65,6 +67,14 @@ void host_rejects_syscall(int, siginfo_t* si, void*) {
   int n = snprintf(line, sizeof line, "ikernel: the host's seccomp filter rejects system call %d\n", si->si_syscall);
   if (write(2, line, static_cast<size_t>(n)) < 0) {}
   _exit(126);
+}
+
+bool parse_canvas(const char* s) {
+  char pipe[16];
+  unsigned width = 0, height = 0;
+  char extra = 0;
+  if (sscanf(s, "%15[^=]=%ux%u%c", pipe, &width, &height, &extra) != 3) return false;
+  return model::override_canvas(pipe, width, height);
 }
 
 }  // namespace
@@ -126,6 +136,9 @@ int main(int argc, char** argv) {
         proc::g_panel_env = beat;
       }
     }
+    else if (!strcmp(argv[i], "--canvas") && i + 1 < argc) {
+      if (!parse_canvas(argv[++i])) usage();
+    }
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
@@ -141,6 +154,7 @@ int main(int argc, char** argv) {
   log_init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
+  model::load();
   {
     // A boot starts with no POSIX shared memory objects.
     const char* cmd = path::shm_dir();

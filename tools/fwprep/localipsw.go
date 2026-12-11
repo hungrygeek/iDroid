@@ -10,21 +10,31 @@ import (
 )
 
 // The members install reads, the device tree first; the images are read in place, so
-// they must be stored, not compressed.
-var localMembers = []struct {
+// they must be stored, not compressed. Set from the model a local IPSW holds
+// (openLocalIPSW); the default phone's, until then.
+var localMembers = membersFor(defaultModel)
+
+func membersFor(m *firmwareModel) []struct {
 	name   string
 	size   uint64
 	stored bool
-}{
-	{deviceTreeDir + deviceTree, deviceTreeSize, false},
-	{cryptexImage, cryptexSize, true},
-	{systemImage, systemSize, true},
+} {
+	return []struct {
+		name   string
+		size   uint64
+		stored bool
+	}{
+		{deviceTreeDir + m.DeviceTree, m.DeviceTreeSize, false},
+		{m.CryptexImage, m.CryptexSize, true},
+		{m.SystemImage, m.SystemSize, true},
+	}
 }
 
 type localIPSW struct {
 	source  io.ReaderAt
 	size    int64
 	members map[string]*zip.File
+	model   *firmwareModel
 }
 
 func openLocalIPSW(f *os.File) (*localIPSW, error) {
@@ -32,17 +42,24 @@ func openLocalIPSW(f *os.File) (*localIPSW, error) {
 	if err != nil {
 		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
 	}
-	if size != ipswSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, ipswSize)
+	m := modelByIPSWSize(size)
+	if m == nil {
+		return nil, fmt.Errorf("wrong IPSW size: %d (no phone iDroid runs has it)", size)
 	}
-	return parseLocalIPSW(f, size)
+	localMembers = membersFor(m)
+	a, err := parseLocalIPSW(f, size)
+	if err != nil {
+		return nil, err
+	}
+	a.model = m
+	return a, nil
 }
 func parseLocalIPSW(source io.ReaderAt, size int64) (*localIPSW, error) {
 	z, err := zip.NewReader(source, size)
 	if err != nil {
 		return nil, err
 	}
-	a := &localIPSW{source, size, map[string]*zip.File{}}
+	a := &localIPSW{source: source, size: size, members: map[string]*zip.File{}}
 	for _, m := range localMembers {
 		for _, f := range z.File {
 			if f.Name != m.name {

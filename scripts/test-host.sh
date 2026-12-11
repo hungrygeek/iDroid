@@ -19,16 +19,24 @@ mkdir -p build/host
 if [ -x "$CXX" ]; then
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/locktest.cpp kernel/shm.cpp -o build/host/locktest
+  "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
+    tests/host/modeltest.cpp kernel/model.cpp -o build/host/modeltest
+  "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
+    tests/host/isatest.cpp kernel/isa_compat.cpp kernel/log.cpp -o build/host/isatest
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
   echo "test-host.sh: no NDK ($NDK)" >&2; exit 1
-elif [ ! -f build/host/locktest ]; then
-  echo "test-host.sh: no NDK ($NDK) and no build/host/locktest from another machine" >&2; exit 1
+elif [ ! -f build/host/locktest ] || [ ! -f build/host/modeltest ]; then
+  echo "test-host.sh: no NDK ($NDK) and no the host tests from another machine" >&2; exit 1
 fi
 [ "$1" = build ] && exit 0
 if [ "$TARGET" = local ]; then
   . scripts/device.sh
-  chmod 755 build/host/locktest
+  chmod 755 build/host/locktest build/host/modeltest build/host/isatest
+  build/host/modeltest
+  build/host/isatest
   exec build/host/locktest
 fi
-adb push -q build/host/locktest /data/local/tmp/idroid/locktest >/dev/null
+adb push -q build/host/locktest build/host/modeltest build/host/isatest /data/local/tmp/idroid/ >/dev/null
+adb shell /data/local/tmp/idroid/modeltest
+adb shell /data/local/tmp/idroid/isatest
 adb shell /data/local/tmp/idroid/locktest

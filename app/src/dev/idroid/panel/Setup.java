@@ -29,13 +29,15 @@ final class Setup {
     private static final String PREFS = "setup";
     private static final String DONE = "done", PHANTOM_ADB = "phantom-adb";
 
-    /**
-     * Free storage the whole installation needs, measured where the firmware goes: the
-     * download, the images it holds and the files unpacked from them, at the most at once.
-     */
-    static final long STORAGE_NEEDED = 50_000_000_000L;
+    /** Free storage the selected phone's whole installation needs (FirmwareDownload.Model). */
+    static long storageNeededTotal(Context c) {
+        return FirmwareDownload.model(c).storageNeeded;
+    }
+
     /** From an IPSW already on the phone: the same, less the download, which is read in place. */
-    static final long STORAGE_NEEDED_LOCAL = STORAGE_NEEDED - FirmwareDownload.TOTAL;
+    static long storageNeededLocal(Context c) {
+        return storageNeededTotal(c) - FirmwareDownload.total(c);
+    }
     /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
     static final long MEMORY_RECOMMENDED = 7L << 30;
     /** The processor's features ikernel needs (README): LSE atomics. */
@@ -149,12 +151,12 @@ final class Setup {
     }
 
     /**
-     * Free storage still needed to download and install the firmware: STORAGE_NEEDED less
-     * what is already in files/firmware/, floored at STORAGE_NEEDED_LOCAL for unpacking.
+     * Free storage still needed to download and install the firmware: the selected phone's need less
+     * what is already in files/firmware/, floored at the local need for unpacking.
      */
     static long storageNeeded(Context c) {
-        long have = Math.max(0L, Math.min(FirmwareDownload.have(c), FirmwareDownload.TOTAL));
-        return STORAGE_NEEDED - have;
+        long have = Math.max(0L, Math.min(FirmwareDownload.have(c), FirmwareDownload.total(c)));
+        return storageNeededTotal(c) - have;
     }
 
     /** For testing the guide on a device without the room: a file `setup-ignore-space` beside the root. */
@@ -162,9 +164,9 @@ final class Setup {
         return storageOk(c, storageNeeded(c));
     }
 
-    /** Room to install from an IPSW on the phone (STORAGE_NEEDED_LOCAL). */
+    /** Room to install from an IPSW on the phone. */
     static boolean storageOkLocal(Context c) {
-        return storageOk(c, STORAGE_NEEDED_LOCAL);
+        return storageOk(c, storageNeededLocal(c));
     }
 
     private static boolean storageOk(Context c, long needed) {

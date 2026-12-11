@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
+// sysctl: the values the root's phone (kernel/model.h) on iOS 27.2.1 reports,
 // with host counts for CPUs and memory.
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
@@ -12,6 +12,7 @@
 #include "darwin.h"
 #include "log.h"
 #include "memobj.h"
+#include "model.h"
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
@@ -59,7 +60,7 @@ const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
-    {"kern.version", {1, 4}, [] { return str("Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110"); }},
+    {"kern.version", {1, 4}, [] { return str(model::current().kern_version); }},
     {"kern.maxvnodes", {1, 5}, [] { return i32(150000); }},
     {"kern.maxproc", {1, 6}, [] { return i32(2000); }},
     {"kern.maxfiles", {1, 7}, [] { return i32(150000); }},
@@ -71,7 +72,7 @@ const Entry kEntries[] = {
     {"kern.maxfilesperproc", {1, 29}, [] { return i32(10240); }},
     {"kern.maxprocperuid", {1, 30}, [] { return i32(1000); }},
     {"kern.usrstack64", {1, 59}, [] { return i64(0x170000000); }},
-    {"kern.osversion", {1, 65}, [] { return str("24B156"); }},
+    {"kern.osversion", {1, 65}, [] { return str(model::current().build); }},
     {"kern.osproductversion", {0}, [] { return str("27.2.1"); }},
     {"kern.osproductversioncompat", {0}, [] { return str("27.2.1"); }},
     {"kern.osreleasetype", {0}, [] { return str("User"); }},
@@ -101,9 +102,10 @@ const Entry kEntries[] = {
     {"kern.bootargs", {0}, [] { return str(""); }},
     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
     {"kern.dyld_flags", {0}, [] { return i64(0); }},
+    {"kern.grade_cputype", {0}, [] { return i32(0); }},  // answered by grade_cputype below
     {"hw.osenvironment", {0}, [] { return str(""); }},
-    {"hw.target", {0}, [] { return str("D27AP"); }},
-    {"hw.jetsam_properties_product_type", {0}, [] { return str("D27"); }},
+    {"hw.target", {0}, [] { return str(model::current().board); }},
+    {"hw.jetsam_properties_product_type", {0}, [] { return str(model::current().target_type); }},
     {"hw.ephemeral_storage", {0}, [] { return i32(0); }},
     {"hw.features.allows_security_research", {0}, [] { return i32(0); }},
     {"security.mac.lockdown_mode_state", {0}, [] { return i32(0); }},
@@ -112,8 +114,8 @@ const Entry kEntries[] = {
     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
     {"kern.bootobjectspath", {0}, [] { return str(""); }},
     {"kern.memorystatus_level", {0}, [] { return i32(80); }},
-    {"hw.machine", {6, 1}, [] { return str("iPhone14,7"); }},
-    {"hw.model", {6, 2}, [] { return str("D27AP"); }},
+    {"hw.machine", {6, 1}, [] { return str(model::current().device); }},
+    {"hw.model", {6, 2}, [] { return str(model::current().board); }},
     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
     {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
@@ -127,7 +129,7 @@ const Entry kEntries[] = {
     {"hw.logicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
-    {"hw.cpusubtype", {0}, [] { return i32(2); }},
+    {"hw.cpusubtype", {0}, [] { return i32(model::current().cpu_subtype); }},
     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
     {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(0xda33d83du)); }},
     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
@@ -137,8 +139,8 @@ const Entry kEntries[] = {
     {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
     {"hw.tbfrequency", {0}, [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return i64(static_cast<int64_t>(f)); }},
     {"hw.pagesize32", {0}, [] { return i64(16384); }},
-    {"hw.targettype", {0}, [] { return str("D27"); }},
-    {"hw.product", {0}, [] { return str("iPhone14,7"); }},
+    {"hw.targettype", {0}, [] { return str(model::current().target_type); }},
+    {"hw.product", {0}, [] { return str(model::current().device); }},
     {"hw.nperflevels", {0}, [] { return i32(1); }},
     {"hw.perflevel0.physicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.perflevel0.logicalcpu", {0}, [] { return i32(ncpu()); }},
@@ -301,6 +303,28 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
   return Sys::ok();
 }
 
+// kern.grade_cputype: libdyld asks what this phone can run, a cpu type and subtype
+// in and a grade out, 0 for unusable. Without it the Duo's arm64e_x1 apps all
+// grade 0 and SpringBoard calls them out of date.
+Sys grade_cputype(const uint64_t* a) {
+  uint32_t type = 0, subtype = 0;
+  if (a[4] && a[5] >= 8) {
+    memcpy(&type, reinterpret_cast<void*>(a[4]), 4);
+    memcpy(&subtype, reinterpret_cast<char*>(a[4]) + 4, 4);
+  }
+  subtype &= 0xFFFFFF;
+  int32_t grade = 0;
+  if (type == 0x0100000C) {
+    const int32_t native = model::current().cpu_subtype;
+    if (static_cast<int32_t>(subtype) == native) grade = 10;
+    else if (subtype == 2 && native > 2) grade = 9;  // arm64e on an x1 phone
+    else if (subtype <= 1) grade = 8;                 // plain arm64
+  }
+  if (a[2]) memcpy(reinterpret_cast<void*>(a[2]), &grade, 4);
+  if (a[3]) { uint64_t l = 4; memcpy(reinterpret_cast<void*>(a[3]), &l, 8); }
+  return Sys::ok();
+}
+
 }  // namespace
 
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
@@ -376,6 +400,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
     return Sys::fail(d::ENOENT_);
   }
+  if (!strcmp(e->name, "kern.grade_cputype")) return grade_cputype(a);
   if (a[4]) return Sys::ok();  // writes are accepted and ignored
   return read_value(*e, a[2], a[3]);
 }
@@ -385,6 +410,7 @@ Sys sysctlbyname(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
   const char* nm = reinterpret_cast<const char*>(a[0]);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
+  if (a[1] == 18 && !memcmp(nm, "kern.grade_cputype", 18)) return grade_cputype(a);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
     Dyn* dv = dyn_find(nm, a[1]);

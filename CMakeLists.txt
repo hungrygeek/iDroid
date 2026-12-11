@@ -38,6 +38,7 @@ add_executable(ikernel
   kernel/proc.cpp
   kernel/memobj.cpp
   kernel/iokit.cpp
+  kernel/model.cpp
   kernel/battery.cpp
   kernel/hostlink.cpp
   kernel/threads.cpp

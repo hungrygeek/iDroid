@@ -74,6 +74,9 @@ final class Gpu {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
+                // Before gpu-host.args, so that file can still change it.
+                String mode = DisplayPolicy.gpuMode(c);
+                if (mode != null) Collections.addAll(cmd, "--mode", mode);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);

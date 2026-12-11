@@ -145,6 +145,15 @@ public final class SettingsActivity extends Activity {
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
         g = group(null);
+        if (DisplayPolicy.duo(this)) {
+            boolean nativeCanvas = DisplayPolicy.nativeCanvas(this);
+            row(g, getString(R.string.settings_native_canvas),
+                    getString(nativeCanvas ? R.string.settings_native_canvas_on : R.string.settings_native_canvas_off),
+                    v -> {
+                        DisplayPolicy.setNativeCanvas(this, !DisplayPolicy.nativeCanvas(this));
+                        render();
+                    });
+        }
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
     }

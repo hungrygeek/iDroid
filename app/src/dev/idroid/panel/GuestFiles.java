@@ -44,7 +44,8 @@ final class GuestFiles {
     private static void registry(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
-        File tree = new File(FirmwareDownload.dir(c), "DeviceTree.d27ap.im4p");
+        FirmwareDownload.Model model = FirmwareDownload.installedModel(c);
+        File tree = new File(FirmwareDownload.dir(c, model), model.treeName());
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());

@@ -19,6 +19,7 @@
 #include "darwin.h"
 #include "gpu.h"
 #include "log.h"
+#include "model.h"
 #include "path.h"
 #include "signals.h"
 #include "trap.h"
@@ -47,6 +48,14 @@ struct WrMap {
 };
 
 char g_cache_dir[256];
+char g_cache_file[64] = "dyld_shared_cache_arm64e";  // the Duo's is ..._arm64e_x1
+
+const char* cache_guest_path() {
+  static char path[256];
+  snprintf(path, sizeof path, "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/%s",
+           g_cache_file);
+  return path;
+}
 char g_wr_files[kMaxWrFiles][path::kMax];
 int g_nwr_files = 0;
 WrMap g_wr_maps[kMaxWrMaps];
@@ -170,10 +179,9 @@ void make_dynamic_region(const char* guest_dir) {
   strcpy(reinterpret_cast<char*>(p + cryptex_off), "/System/Cryptexes/OS");
   uint32_t cache_off = 256;
   memcpy(p + 36, &cache_off, 4);
-  strcpy(reinterpret_cast<char*>(p + cache_off),
-         "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+  strcpy(reinterpret_cast<char*>(p + cache_off), cache_guest_path());
   mprotect(p, len, PROT_READ);
-  register_file(g_cache.dev, g_cache.ino, "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+  register_file(g_cache.dev, g_cache.ino, cache_guest_path());
   (void)guest_dir;
 }
 
@@ -183,22 +191,63 @@ void make_dynamic_region(const char* guest_dir) {
 // process's copy of the pages. A word that is neither the patch's nor the original's is
 // another cache: left alone.
 void restore_metal_compositor() {
-  struct Word { uint64_t addr; uint32_t patched, original; };
-  static const Word kWords[] = {
-      {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
-      {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
-      {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
-  };
-  for (const Word& w : kWords) {
+  const model::Model& m = model::current();
+  if (!m.compositor_word_count) {
+    logf("ikernel: no QuartzCore patches known for %s: the window server stays on the CPU", m.build);
+    return;
+  }
+  for (size_t i = 0; i < m.compositor_word_count; ++i) {
+    const model::CacheWord& w = m.compositor_words[i];
     auto* p = reinterpret_cast<uint32_t*>(w.addr);
     if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
       logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
       return;
     }
   }
-  for (const Word& w : kWords)
+  for (size_t i = 0; i < m.compositor_word_count; ++i) {
+    const model::CacheWord& w = m.compositor_words[i];
     if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+  }
+}
+
+// iOS keys a display's layout on its exact point size: SpringBoardHome matches
+// the screen against SpringBoardServices' _SBDisplayMetrics sizes to name its
+// screen type (the Duo's cover and inner types carry the side dock and status
+// column), and another size falls back to a generic phone. A host-shaped canvas
+// therefore goes in that table too, in this process's copy of the page, so the
+// stock sizes' types are the host's sizes. A table that is not the one known is
+// left alone.
+void apply_display_metrics() {
+  const model::Model& m = model::current();
+  if (!m.display_metrics || m.panel_count != 2) return;
+  // The cover size, its edge-swipe crop (nine points narrower) and the inner
+  // size, each twice in the table.
+  struct Entry { uint64_t off; size_t panel; double narrower; };
+  constexpr Entry kEntries[] = {{0xE0, 0, 0}, {0xF0, 0, 9}, {0x100, 1, 0},
+                                {0x110, 0, 0}, {0x120, 1, 0}};
+  bool any = false;
+  for (const Entry& e : kEntries) any |= model::canvas_overridden(m.panels[e.panel]);
+  if (!any) return;
+  for (const Entry& e : kEntries) {
+    const model::Panel& panel = m.panels[e.panel];
+    const auto* at = reinterpret_cast<const double*>(m.display_metrics + e.off);
+    if (!vm::range_in_guest(m.display_metrics + e.off, 16) ||
+        at[0] != panel.canvas_width / panel.scale - e.narrower ||
+        at[1] != panel.canvas_height / panel.scale) {
+      logf("ikernel: the cache's display metrics are not the ones known: the canvas keeps the generic layout");
+      return;
+    }
+  }
+  for (const Entry& e : kEntries) {
+    const model::Panel& panel = m.panels[e.panel];
+    if (!model::canvas_overridden(panel)) continue;
+    const model::Canvas c = model::canvas(panel);
+    const double size[2] = {double(c.width / panel.scale) - e.narrower,
+                            double(c.height / panel.scale)};
+    if (!vm::write_code(m.display_metrics + e.off, size, sizeof size))
+      fatal("display metrics at %#llx: %s", (unsigned long long)(m.display_metrics + e.off), strerror(errno));
+  }
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
@@ -441,16 +490,23 @@ void map_shared_cache(const char* guest_dir) {
   DIR* d = opendir(host);
   if (!d) fatal("cache dir %s: %s", host, strerror(errno));
   char main_path[path::kMax];
-  snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64e", host);
+  // The main file names the cache's ISA: arm64e, or the Duo's arm64e_x1.
+  snprintf(g_cache_file, sizeof g_cache_file, "dyld_shared_cache_arm64e");
+  snprintf(main_path, sizeof main_path, "%s/%s", host, g_cache_file);
+  if (access(main_path, R_OK) != 0) {
+    snprintf(g_cache_file, sizeof g_cache_file, "dyld_shared_cache_arm64e_x1");
+    snprintf(main_path, sizeof main_path, "%s/%s", host, g_cache_file);
+  }
   map_cache_file(main_path, true);
   if (!g_cache.base) fatal("no shared cache at %s", main_path);
   while (dirent* e = readdir(d)) {
-    if (!is_cache_file(e->d_name) || strcmp(e->d_name, "dyld_shared_cache_arm64e") == 0) continue;
+    if (!is_cache_file(e->d_name) || strcmp(e->d_name, g_cache_file) == 0) continue;
     char p[path::kMax];
     snprintf(p, sizeof p, "%s/%s", host, e->d_name);
     map_cache_file(p, false);
   }
   closedir(d);
+  apply_display_metrics();
   if (gpu::present()) restore_metal_compositor();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
@@ -498,8 +554,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
   if (g_cache_ready && !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
     g_nknown = 0;
-    register_file(g_cache.dev, g_cache.ino,
-                  "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+    register_file(g_cache.dev, g_cache.ino, cache_guest_path());
     for (int f = 0; f < g_nwr_files; ++f) {
       int fd = open(g_wr_files[f], O_RDONLY | O_CLOEXEC);
       if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));

@@ -211,9 +211,64 @@ func TestRewriteCodeLdar(t *testing.T) {
 	}
 }
 
+func TestCodePatchesFor(t *testing.T) {
+	got := codePatchesFor("24B156")
+	if len(got) != 2 || got[0].addr != 0x184301BB4 || got[1].addr != 0x1846BA540 {
+		t.Errorf("24B156: %+v", got)
+	}
+	if got := codePatchesFor("24B91034"); len(got) != 2 || got[0].addr != 0x18428D57C ||
+		got[0].words[0] != 0x140D9994 || got[1].addr != 0x18463BC0C {
+		t.Errorf("24B91034: %+v", got)
+	}
+	for _, name := range []string{"dyld_shared_cache_arm64e", "dyld_shared_cache_arm64e_x1",
+		"dyld_shared_cache_arm64e_x1.01", "dyld_shared_cache_arm64e_x1.25.dylddata"} {
+		if !cacheFileName.MatchString(name) {
+			t.Errorf("cacheFileName refuses %s", name)
+		}
+	}
+	for _, name := range []string{"dyld_shared_cache_arm64e_x1.symbols", "dyld_shared_cache_arm64e.atlas"} {
+		if cacheFileName.MatchString(name) {
+			t.Errorf("cacheFileName takes %s", name)
+		}
+	}
+	if got := codePatchesFor("no-such-build"); len(got) != 0 {
+		t.Errorf("unknown build: %+v", got)
+	}
+}
+
 func TestRewritePauthKeepsCorecrypto(t *testing.T) {
 	b, m := pauthImage("/usr/lib/system/libcorecrypto.dylib")
 	if n := rewriteCode(b, m, Options{Ldar: true}); n != 0 {
 		t.Errorf("rewrote %d in corecrypto, whose FIPS self-test hashes its code", n)
+	}
+}
+
+// Encodings from the assembler (clang -march=armv9.5-a+pauth-lr+cpa+cssc).
+func TestPlainX1(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		in, want uint32
+	}{
+		{"pacibsppc", 0xDAC1A7FE, insnNop},
+		{"paciasppc", 0xDAC1A3FE, insnNop},
+		{"pacnbibsppc", 0xDAC187FE, insnNop},
+		{"autibsppc #-12", 0xF3A0007F, insnNop},
+		{"autiasppc #-262140", 0xF39FFFFF, insnNop},
+		{"retabsppc #-16", 0x5520009F, insnRet},
+		{"retaasppc #-262140", 0x551FFFFF, insnRet},
+		{"addpt x0, x1, x2 -> add", 0x9A022020, 0x8B020020},
+		{"addpt x0, x1, x2, lsl #3 -> add", 0x9A022C20, 0x8B020C20},
+		{"subpt x0, x1, x2, lsl #3 -> sub", 0xDA022C20, 0xCB020C20},
+		{"addpt sp, sp, x2, lsl #7: left", 0x9A023FFF, 0},
+		{"maddpt x0, x1, x2, x3 -> madd", 0x9B620C20, 0x9B020C20},
+		{"msubpt x0, x1, x2, x3 -> msub", 0x9B628C20, 0x9B028C20},
+		{"umax x0, x1, x2: CSSC, left", 0x9AC26420, 0},
+		{"ctz x0, x1: CSSC, left", 0xDAC01820, 0},
+		{"pacia x0, x1: plainPauth's", 0xDAC10020, 0},
+		{"ret: left", 0xD65F03C0, 0},
+	} {
+		if got := plainX1(c.in); got != c.want {
+			t.Errorf("%s: %#08x -> %#08x, want %#08x", c.name, c.in, got, c.want)
+		}
 	}
 }

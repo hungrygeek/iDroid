@@ -39,6 +39,8 @@ constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
+constexpr uint32_t kDisplayMagic = 0x50444449;  // 'IDDP'
+constexpr uint32_t kHingeMagic = 0x47484449;    // 'IDHG'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -101,6 +103,14 @@ void* touch_main(void* arg) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);
       in.b = w[2];
+    } else if (magic == kDisplayMagic) {
+      in.kind = Input::kDisplay;
+      in.a = w[0];
+    } else if (magic == kHingeMagic) {
+      in.kind = Input::kHinge;
+      memcpy(&in.x, &w[0], 4);
+      memcpy(&in.y, &w[1], 4);
+      memcpy(&in.time_ns, &w[2], 8);
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;

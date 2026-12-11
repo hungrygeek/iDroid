@@ -124,16 +124,16 @@ public final class DownloadService extends Service {
         int permille;
         if (install) {
             FirmwareInstall.Status i = FirmwareInstall.status;
-            permille = (int) (i.done * 1000 / FirmwareInstall.total());
+            permille = (int) (i.done * 1000 / FirmwareInstall.total(this));
             text = SetupActivity.installStep(this) + " · " + permille / 10 + " %";
             if (i.rate > 0)
-                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total() - i.done) / i.rate)));
+                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total(this) - i.done) / i.rate)));
         } else {
-            permille = (int) (s.done * 1000 / FirmwareDownload.TOTAL);
-            text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.TOTAL));
+            permille = (int) (s.done * 1000 / FirmwareDownload.total(this));
+            text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.total(this)));
             if (s.phase == FirmwareDownload.Phase.DOWNLOADING && s.speed > 0)
                 text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
-                        Setup.duration(this, (long) ((FirmwareDownload.TOTAL - s.done) / s.speed)));
+                        Setup.duration(this, (long) ((FirmwareDownload.total(this) - s.done) / s.speed)));
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, SetupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),

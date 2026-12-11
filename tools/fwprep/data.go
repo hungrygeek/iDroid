@@ -25,7 +25,8 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := os.MkdirAll(filepath.Join(root, "private/xarts"), 0o755); err != nil {
 		return err
 	}
-	if err := touch(filepath.Join(root, "private/xarts/6B0E3C9A-1D27-4F2A-9C11-D27A00000001.gl")); err != nil {
+	modelStamp, _ := os.ReadFile(filepath.Join(root, registryDir, registryModel))
+	if err := touch(filepath.Join(root, "private/xarts", platformUUIDForDevice(strings.TrimSpace(string(modelStamp)))+".gl")); err != nil {
 		return err
 	}
 	for _, d := range []string{"tmp", "vm", "boot", "containers/Shared/SystemGroup", "containers/Data/System",
@@ -107,7 +108,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := ensureOwnJobs(root); err != nil {
 		return err
 	}
-	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
+	return disableDaemons(root, filepath.Join(v, "db/com.apple.xpc.launchd"))
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard
@@ -266,7 +267,7 @@ func makeDisk(root, ikernel string) error {
 // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
 // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
 // during boot. Labels the system has disabled itself are kept.
-func disableDaemons(dir string) error {
+func disableDaemons(root, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -277,8 +278,11 @@ func disableDaemons(dir string) error {
 			disabled = map[string]any{}
 		}
 	}
-	for _, label := range launchdDisabledLabels {
+	for _, label := range disabledLabels(root) {
 		disabled[label] = true
+	}
+	if len(disabledLabels(root)) != len(launchdDisabledLabels) {
+		delete(disabled, "com.apple.locationd")
 	}
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)

@@ -28,19 +28,13 @@ import java.io.InputStreamReader;
 final class FirmwareInstall {
     private static final String TAG = "iDroid";
 
-    /**
-     * The steps fwprep reports, with their weight in the whole (bytes it writes, or the
-     * like): the System volume and the cryptex are what take the time. The two sizes are
-     * this firmware's (FirmwareDownload's build).
-     */
+    /** The steps fwprep reports; their weights are the model's (FirmwareDownload.Model). */
     private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    private static final long[] WEIGHTS = {14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
-    static final long TOTAL;
-    static long total() { return TOTAL; }
-    static {
+
+    static long total(Context c) {
         long t = 0;
-        for (long w : WEIGHTS) t += w;
-        TOTAL = t;
+        for (long w : FirmwareDownload.model(c).installWeights) t += w;
+        return t;
     }
 
     enum Phase { IDLE, RUNNING, DONE, FAILED }
@@ -48,7 +42,7 @@ final class FirmwareInstall {
     static final class Status {
         volatile Phase phase = Phase.IDLE;
         volatile int step = -1;     // index in STEPS
-        volatile long done;         // in TOTAL's units
+        volatile long done;         // in total()'s units
         volatile double rate;       // units a second, smoothed
         volatile String error;
     }
@@ -56,6 +50,7 @@ final class FirmwareInstall {
     static final Status status = new Status();
 
     private final Context context;
+    private final FirmwareDownload.Model model;
     private final Uri local;
     private volatile Process process;
     private volatile boolean stopped;
@@ -66,6 +61,7 @@ final class FirmwareInstall {
 
     FirmwareInstall(Context c, Uri local) {
         context = c.getApplicationContext();
+        model = FirmwareDownload.model(context);
         this.local = local;
     }
 
@@ -99,7 +95,8 @@ final class FirmwareInstall {
         try (ParcelFileDescriptor fd = local == null ? null : context.getContentResolver().openFileDescriptor(local, "r")) {
             if (local != null && fd == null) throw new IOException("Cannot open local IPSW");
             ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
-                    "-firmware", FirmwareDownload.dir(context).getPath(),
+                    "-model", model.device,
+                    "-firmware", FirmwareDownload.dir(context, model).getPath(),
                     "-root", staging.getPath(),
                     "-ikernel", libs + "/libikernel.so")
                     .directory(home)
@@ -120,13 +117,13 @@ final class FirmwareInstall {
                 for (String line; (line = r.readLine()) != null; ) {
                     String[] w = line.split(" ", 3);
                     if (w[0].equals("step") && w.length > 1) {
-                        if (status.step >= 0) base += WEIGHTS[status.step];
+                        if (status.step >= 0) base += model.installWeights[status.step];
                         status.step = indexOf(w[1]);
                         if (w[1].equals("done")) finished = true;
                         status.done = base;
                     } else if (w[0].equals("progress") && w.length > 2 && status.step >= 0) {
                         long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
-                        long weight = WEIGHTS[status.step];
+                        long weight = model.installWeights[status.step];
                         // Unpacking reports bytes written (and files); the others "n of t".
                         long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
                         status.done = base + part;
@@ -150,7 +147,8 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
             if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
             if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
-            status.done = total();
+            FirmwareDownload.select(context, FirmwareDownload.installedModel(context));
+            status.done = total(context);
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
             return true;
@@ -168,7 +166,9 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null) {
-                new File(FirmwareDownload.dir(context), "DeviceTree.d27ap.im4p.local").delete();
+                // A local archive says its own model, which may not be the selected one.
+                for (FirmwareDownload.Model m : FirmwareDownload.MODELS)
+                    new File(FirmwareDownload.dir(context, model), m.treeName() + ".local").delete();
                 if (status.phase != Phase.DONE) deleteTree(staging);
             }
         }

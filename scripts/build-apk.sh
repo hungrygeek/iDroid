@@ -76,7 +76,10 @@ if command -v go >/dev/null; then
   MODS="$(go env GOMODCACHE)"
   mkdir -p "$O/assets"
   {
-    echo "== Go $(go env GOVERSION)"; cat "$(go env GOROOT)/LICENSE"; echo
+    # Homebrew keeps Go's LICENSE beside GOROOT (its libexec), not in it.
+    echo "== Go $(go env GOVERSION)"
+    if [ -f "$(go env GOROOT)/LICENSE" ]; then cat "$(go env GOROOT)/LICENSE"; else cat "$(go env GOROOT)/../LICENSE"; fi
+    echo
     go version -m build/android/fwprep | awk '$1 == "dep" { print $2, $3 }' | while read -r mod ver; do
       dir="$MODS/$(echo "$mod" | sed 's/[A-Z]/!&/g' | tr 'A-Z' 'a-z')@$ver"
       lic="$(ls "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/UNLICENSE* 2>/dev/null | head -1)"

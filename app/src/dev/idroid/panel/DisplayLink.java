@@ -34,9 +34,10 @@ final class DisplayLink {
         setSurface(surface);
     }
 
-    /** The panel's rectangle on that surface, and whether the panel is on. */
-    static synchronized void panel(PanelView view, int left, int top, int width, int height, boolean on) {
-        if (view == owner) setPanel(left, top, width, height, on);
+    /** The panel's rectangle on that surface, whether it is on, and whether its picture turns. */
+    static synchronized void panel(PanelView view, int left, int top, int width, int height, boolean on,
+                                   boolean rotated) {
+        if (view == owner) setPanel(left, top, width, height, on, rotated);
     }
 
     /** How much the layer shows, from 0 (hidden: what is under it shows) to 1. */
@@ -62,7 +63,7 @@ final class DisplayLink {
 
     private static native long frameCount();
 
-    private static native void setPanel(int left, int top, int width, int height, boolean on);
+    private static native void setPanel(int left, int top, int width, int height, boolean on, boolean rotated);
 
     private DisplayLink() {}
 }

@@ -8,6 +8,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cerrno>
@@ -197,6 +198,83 @@ bool ldapr(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// arm64e_x1 (the Duo): FEAT_PAuth_LR and FEAT_CPA, whose cache forms fwprep rewrites
+// (plainX1 in tools/fwprep/cache.go), and FEAT_CSSC, which has no one plain form. What
+// reaches here trapped, so the host has not got it: corecrypto (kept as it is for its
+// FIPS hash, so nothing here patches code), the programs, and CSSC anywhere. With the
+// address keys off and canonical pointers the checked forms are the plain ones.
+// Encodings from the assembler (clang -march=armv9.5-a+pauth-lr+cpa+cssc).
+bool x1(mcontext_t& m, uint32_t w) {
+  const unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
+  auto reg = [&](unsigned r) { return r == 31 ? 0 : m.regs[r]; };  // XZR
+  auto sp_reg = [&](unsigned r) { return r == 31 ? m.sp : m.regs[r]; };
+  auto set = [&](uint64_t v) {
+    if (rd != 31) m.regs[rd] = v;
+  };
+  if ((w & 0xffffc000u) == 0xdac18000u || (w & 0xffc0001fu) == 0xf380001fu) {
+    m.pc += 4;  // PAC(NB)I{A,B}SPPC, AUTI{A,B}SPPC
+    return true;
+  }
+  if ((w & 0xffc0001fu) == 0x5500001fu || w == 0xd65f0bf0u || w == 0xd65f0ff0u) {  // RETA{A,B}SPPC/SP
+    if ((m.regs[30] & 3) || !vm::range_in_guest(m.regs[30], 4)) return false;
+    m.pc = m.regs[30];
+    return true;
+  }
+  if ((w & 0xffe0e000u) == 0x9a002000u || (w & 0xffe0e000u) == 0xda002000u) {
+    const uint64_t add = reg(rm) << ((w >> 10) & 7);  // ADDPT/SUBPT, SP included
+    const uint64_t v = sp_reg(rn) + ((w & 0x40000000u) ? -add : add);
+    if (rd == 31) m.sp = v; else m.regs[rd] = v;
+    m.pc += 4;
+    return true;
+  }
+  if ((w & 0xffe00000u) == 0x9b600000u) {  // MADDPT/MSUBPT
+    const uint64_t product = reg(rn) * reg(rm), ra = reg((w >> 10) & 31);
+    set((w & 0x8000u) ? ra - product : ra + product);
+    m.pc += 4;
+    return true;
+  }
+  // CSSC. A W register's result is zero-extended.
+  const bool wide = w >> 31;
+  auto cut = [&](uint64_t v) { return wide ? v : static_cast<uint32_t>(v); };
+  auto minmax = [&](unsigned kind, uint64_t a, uint64_t b) {
+    // kind: 0 SMAX, 1 UMAX, 2 SMIN, 3 UMIN, as the encodings order them.
+    if (kind & 1) return (kind & 2) ? std::min(cut(a), cut(b)) : std::max(cut(a), cut(b));
+    const int64_t x = wide ? static_cast<int64_t>(a) : static_cast<int32_t>(a);
+    const int64_t y = wide ? static_cast<int64_t>(b) : static_cast<int32_t>(b);
+    return cut(static_cast<uint64_t>((kind & 2) ? std::min(x, y) : std::max(x, y)));
+  };
+  if ((w & 0x7fe0f000u) == 0x1ac06000u) {  // SMAX/UMAX/SMIN/UMIN register
+    set(minmax((w >> 10) & 3, reg(rn), reg(rm)));
+    m.pc += 4;
+    return true;
+  }
+  if ((w & 0x7ff00000u) == 0x11c00000u) {  // the same, an 8-bit immediate
+    const unsigned kind = (w >> 18) & 3;
+    const uint64_t imm = (kind & 1) ? (w >> 10) & 0xff
+                                    : static_cast<uint64_t>(
+                                          static_cast<int64_t>(static_cast<int8_t>(w >> 10)));
+    set(minmax(kind, reg(rn), imm));
+    m.pc += 4;
+    return true;
+  }
+  if ((w & 0x7fffc000u) == 0x5ac00000u && (w >> 10 & 63) >= 6 && (w >> 10 & 63) <= 8) {
+    const uint64_t a = cut(reg(rn));  // CTZ, CNT, ABS
+    switch ((w >> 10) & 63) {
+      case 6: set(a ? __builtin_ctzll(a) : (wide ? 64 : 32)); break;
+      case 7: set(__builtin_popcountll(a)); break;
+      case 8: {
+        const int64_t s = wide ? static_cast<int64_t>(a) : static_cast<int32_t>(a);
+        set(cut(s < 0 ? 0 - static_cast<uint64_t>(s) : static_cast<uint64_t>(s)));
+        break;
+      }
+      default: return false;
+    }
+    m.pc += 4;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 void init() {
@@ -213,10 +291,10 @@ void init() {
 }
 
 bool emulate(ucontext_t* uc) {
-  if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc) return false;
   auto& m = uc->uc_mcontext;
   uint32_t insn;
   memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
+  if (x1(m, insn)) return true;  // it trapped, so the host has not got it
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
     return jscvt(m, insn);
   if (g_generic_pac && (insn & 0xffe0fc00u) == 0x9ac03000u) {

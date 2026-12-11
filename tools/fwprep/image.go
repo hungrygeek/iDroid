@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	apfs "github.com/blacktop/go-apfs"
+	apfs "idroid/tools/fwprep/apfsreader"
 	"github.com/blacktop/go-apfs/types"
 
 	"idroid/tools/fwprep/aea"

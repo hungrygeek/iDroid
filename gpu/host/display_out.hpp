@@ -63,6 +63,30 @@ class DisplayOut {
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
+  // The window takes the size of the canvas about to be shown. A phone with two panels
+  // swaps two canvases through this one window (the host lights one screen at a time);
+  // left at the first panel's size, the library would aspect-fit the other panel's
+  // picture into it, bars and all, and the app would fit that buffer again. The library
+  // reads the window's size at each draw and remakes its swapchain, as for a desktop
+  // window's resize. False where the window refuses the size: the caller then shows the
+  // surface's pages itself, at their own size, rather than a fitted picture.
+  bool resize(uint32_t width, uint32_t height) {
+    if (!width || !height || (width == width_ && height == height_)) return true;
+    if (width == refused_width_ && height == refused_height_) return false;
+    if (ANativeWindow_setBuffersGeometry(window_, static_cast<int32_t>(width),
+                                         static_cast<int32_t>(height),
+                                         AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) {
+      say_("the display: the window refuses %ux%u; those frames go the panel link's way", width,
+           height);
+      refused_width_ = width, refused_height_ = height;
+      return false;
+    }
+    say_("the display: the window is %ux%u, was %ux%u", width, height, width_, height_);
+    width_ = width, height_ = height;
+    refused_width_ = refused_height_ = 0;
+    return true;
+  }
+
   // Whether the app shows what is presented now.
   bool showing() {
     std::lock_guard<std::mutex> hold(lock_);
@@ -248,7 +272,8 @@ class DisplayOut {
   }
 
   void (*say_)(const char* fmt, ...);
-  uint32_t width_ = 0, height_ = 0;
+  uint32_t width_ = 0, height_ = 0;  // the presents' thread alone resizes it
+  uint32_t refused_width_ = 0, refused_height_ = 0;
   std::string relay_;
   AImageReader* reader_ = nullptr;
   ANativeWindow* window_ = nullptr;

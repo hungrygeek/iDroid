@@ -8,7 +8,8 @@
 # The screen is the panel link: tools/panel.py after `adb forward tcp:27042 tcp:27042`;
 # the speaker is the audio link on the next port (`tools/panel.py listen`).
 # Stops the system running in the app, if any (they would share the panel link's port).
-# Log: /data/local/tmp/idroid/boot.log.
+# Log: /data/local/tmp/idroid/boot.log. IDROID_DTREE is the staged root's device tree
+# (the Duo's: work/fw/dt/DeviceTree.v68ap.im4p); the model stamp goes with the registry.
 set -e
 cd "$(dirname "$0")/.."
 IDROID_TARGET=shell
@@ -19,9 +20,9 @@ dkill
 adb push -q build/android/ikernel $D/ikernel >/dev/null
 scripts/build-fwprep.sh host
 rm -rf build/registry  # the registry, its version and the device tree, as the app keeps them
-build/host/fwprep registry -root build/registry work/fw/dt/d27ap.dtree
+build/host/fwprep registry -root build/registry "${IDROID_DTREE:-work/fw/dt/d27ap.dtree}"
 R=build/registry/System/Library/Caches/idroid
-for f in registry.bin registry.version DeviceTree; do adb push -q "$R/$f" "$D/root/System/Library/Caches/idroid/$f" >/dev/null; done
+for f in registry.bin registry.version DeviceTree model; do adb push -q "$R/$f" "$D/root/System/Library/Caches/idroid/$f" >/dev/null; done
 scripts/install-dns.sh
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh

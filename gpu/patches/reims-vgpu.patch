@@ -27,10 +27,10 @@ index f19dfe6164a233336374db500af2290f4e9fab7e..e5725f9fa89db1de0f1b416199893d84
  tikv-jemallocator.workspace = true
  
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 03da47ffe85780149cbc3eede656cad1b8dfbb76..014e156e3c563899407505e82f047007af124eab 100644
+index 03da47ffe85780149cbc3eede656cad1b8dfbb76..02429202416e8bbc19a50f33b23020ac2a501745 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -750,6 +750,38 @@ extern "C" {
+@@ -750,6 +750,51 @@ extern "C" {
  // library does not define. Any thread, inside any callback.
  const char *rvg_status_message(RvgStatus status);
  
@@ -65,6 +65,19 @@ index 03da47ffe85780149cbc3eede656cad1b8dfbb76..014e156e3c563899407505e82f047007
 +// # Safety
 +// `a_native_window` is NULL or a live ANativeWindow.
 +void rvg_android_set_native_window(void *a_native_window);
++
++// On Android, says the size in pixels the host changed that window's buffers to
++// (ANativeWindow_setBuffersGeometry), as one window serving two panels of different sizes
++// does: the buffers and the Vulkan surface's extent follow the geometry, but
++// ANativeWindow_getWidth and ANativeWindow_getHeight stay what the window's consumer was made
++// with. The next draw lays its image out for this size and the swapchain is made again for it,
++// as for a desktop window's resize. A side of 0 says none again, and giving a window
++// (rvg_android_set_native_window) forgets the size said of the one before. The host says it
++// before the present that shows a picture of the new size, never the window's producer itself
++// beyond the geometry.
++//
++// On any other OS it does nothing. Calls back: never.
++void rvg_android_set_window_size(uint32_t width, uint32_t height);
 +
  // A new graphics device, its region mapped and zeroed, its threads started, with a window for
  // each display where the config gives them. Its config and window configs are read, with their
@@ -115,7 +128,7 @@ index 6e47efcc15a42875581b7e0e21708b2f4ecc3412..bfdd0480a9fa48509de238b6cf0cbbaa
  ))]
  #[global_allocator]
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
-index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc77b6e0a7 100644
+index 187d13418ff4a71723487ce16353c579dc13114b..2708605687f918bdfe8718c3e8cb64bbbfb12d0d 100644
 --- a/crates/reims-vgpu-c/src/window.rs
 +++ b/crates/reims-vgpu-c/src/window.rs
 @@ -4,6 +4,9 @@
@@ -128,13 +141,15 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
  
  use std::ffi::c_void;
  use std::sync::Arc;
-@@ -305,5 +308,54 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
+@@ -305,5 +308,76 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
      }
  }
  
 +/// The library's take of the host's `ANativeWindow` (`reims-vgpu-window`'s `native/android.rs`).
 +#[cfg(target_os = "android")]
 +use reims_vgpu::set_android_native_window as set_native_window;
++#[cfg(target_os = "android")]
++use reims_vgpu::set_android_window_size as set_window_size;
 +
 +/// The host's `ANativeWindow` on an OS that is not Android: nothing is taken of it.
 +///
@@ -142,6 +157,10 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
 +/// None: `window` is not read.
 +#[cfg(not(target_os = "android"))]
 +unsafe fn set_native_window(_window: *mut c_void) {}
++
++/// That window's size on an OS that is not Android: nothing is taken of it.
++#[cfg(not(target_os = "android"))]
++fn set_window_size(_width: u32, _height: u32) {}
 +
 +/// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
 +/// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
@@ -181,8 +200,51 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
 +    })
 +}
 +
++/// On Android, says the size in pixels the host changed that window's buffers to
++/// (ANativeWindow_setBuffersGeometry), as one window serving two panels of different sizes
++/// does: the buffers and the Vulkan surface's extent follow the geometry, but
++/// ANativeWindow_getWidth and ANativeWindow_getHeight stay what the window's consumer was made
++/// with. The next draw lays its image out for this size and the swapchain is made again for it,
++/// as for a desktop window's resize. A side of 0 says none again, and giving a window
++/// (rvg_android_set_native_window) forgets the size said of the one before. The host says it
++/// before the present that shows a picture of the new size, never the window's producer itself
++/// beyond the geometry.
++///
++/// On any other OS it does nothing. Calls back: never.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_android_set_window_size(width: u32, height: u32) {
++    ffi::export(|| set_window_size(width, height))
++}
++
  #[cfg(test)]
  mod tests;
+diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
+index 333e3a66324fe2a29ef918c176ee77a81342bbd6..0f6e582e5c7fc72e0e107d4f9cb5c23b1cd53e74 100644
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -95,6 +95,9 @@ static void check_status(void) {
+     CHECK(RVG_GRAPHICS_PCI_VENDOR_ID == 0x1234 && RVG_GRAPHICS_PCI_DEVICE_ID == 0x5247);
+     CHECK(RVG_GRAPHICS_PCI_BAR_REGISTERS == 0 && RVG_GRAPHICS_PCI_BAR_REGION == 2);
+     CHECK(RVG_GRAPHICS_MSIX_VECTORS == 1);
++    /* On Android, no window and no size said; elsewhere, nothing. */
++    rvg_android_set_native_window(NULL);
++    rvg_android_set_window_size(0, 0);
+ }
+ 
+ static _Atomic int graphics_destroyed;
+diff --git a/crates/reims-vgpu-c/tests/c_harness.rs b/crates/reims-vgpu-c/tests/c_harness.rs
+index 9a2bfc82d99ccf6954968a755ad3d21c28efc293..9e4392ccd268a7d1a0e62131c4fd7ede5455bd5c 100644
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -242,7 +242,7 @@ fn c_harness_calls_every_function() {
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 29, "{declared:?}");
++    assert_eq!(declared.len(), 31, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
 index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..7f1397d42cd376dcf5a3d50d751f3431db6b1f80 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
@@ -901,6 +963,40 @@ index 7477f8adb5dc1dd6134519657285bd5543786e80..6de7cf8ff2e6dbe34f58860ca74472a3
  libc.workspace = true
  
  # On Windows the OS services are this crate's own (`os/windows.rs`): threads, clocks, and the
+diff --git a/crates/reims-vgpu-vulkan/build.rs b/crates/reims-vgpu-vulkan/build.rs
+index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..7695f7d04c07bd65858c134f146e068df53f3dd4 100644
+--- a/crates/reims-vgpu-vulkan/build.rs
++++ b/crates/reims-vgpu-vulkan/build.rs
+@@ -62,8 +62,9 @@
+ //! then copies every portable file ([`Step::portable`]) and the record into `<dir>`. Every build
+ //! writes the record of this tree's sources into `$OUT_DIR/metallibs.toml` too, which a test
+ //! holds `metallibs/`'s equal to (`gpu::shaders`), so a source changed without its metallib fails
+-//! `cargo xtask check` on a Mac. The record names no Xcode, so a Mac always compiles its own with
+-//! its Xcode, and ignores `RVG_METALLIB_DIR`, with a warning.
++//! `cargo xtask check` on a Mac. The record names no Xcode, so a Mac compiles its own with its
++//! Xcode unless `RVG_METALLIB_DIR` names digest-checked metallibs instead, as a Mac with only
++//! the Command Line Tools (no Metal toolchain) must.
+ 
+ use std::collections::BTreeMap;
+ use std::path::{Path, PathBuf};
+@@ -239,16 +240,10 @@ fn main() -> Result<(), String> {
+     }
+     write_record(&steps, &out.join(RECORD))?;
+     let dir = std::env::var_os("RVG_METALLIB_DIR");
+-    if !cfg!(target_os = "macos") {
++    if dir.is_some() || !cfg!(target_os = "macos") {
+         let dir = dir.map_or_else(|| manifest.join(COMMITTED), PathBuf::from);
+         return copy_checked(&steps, &dir, &out);
+     }
+-    if dir.is_some() {
+-        println!(
+-            "cargo:warning=RVG_METALLIB_DIR is ignored on a Mac, which compiles its metallibs \
+-             with its own Xcode"
+-        );
+-    }
+     compile(&manifest, &out)?;
+     match std::env::var_os("RVG_METALLIB_EXPORT") {
+         Some(dir) => export(&steps, &out, Path::new(&dir)),
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
 index 533176a3e81c79c492aae1baf44d66deb1f80309..bedce006e928deabdff22b3f6691574c50318a35 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
@@ -2202,7 +2298,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
      /// does not; never a usage the surface does not list, nor one the swapchain does not ask
      #[test]
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index 1563ca4e0d360c398967f91967aeacc7154dc5b5..f04d25411b729b749bc7673ac1c9c7fa30533d54 100644
+index 1563ca4e0d360c398967f91967aeacc7154dc5b5..b5985e92e074fe51af04b4625cd303fb201f6232 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
 @@ -6,7 +6,9 @@
@@ -2246,12 +2342,12 @@ index 1563ca4e0d360c398967f91967aeacc7154dc5b5..f04d25411b729b749bc7673ac1c9c7fa
 +/// On Android, the host's `ANativeWindow` for the window of the next display that opens one
 +/// (`native/android.rs`).
 +#[cfg(target_os = "android")]
-+pub use native::set_native_window;
++pub use native::{set_native_window, set_window_size};
  pub use present::{Drawn, Presenter, VulkanTarget, WindowSystem};
  pub use screens::HostScreen;
  
 diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
-index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb51096319df0168a 100644
+index 25aa5744c6e51625255388ffc275e887c384a6bc..11ccd7ab57b8d562d89cfb4e841a73a8d4273159 100644
 --- a/crates/reims-vgpu-window/src/native.rs
 +++ b/crates/reims-vgpu-window/src/native.rs
 @@ -12,7 +12,12 @@
@@ -2272,7 +2368,7 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  use windows::{HOST_OS, compositor_device, window_system};
  
 +#[cfg(target_os = "android")]
-+pub use android::set_native_window;
++pub use android::{set_native_window, set_window_size};
 +#[cfg(target_os = "android")]
 +pub(crate) use android::{
 +    Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
@@ -2282,10 +2378,10 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f704147f5
+index 0000000000000000000000000000000000000000..f1ebe91a593b2347753b6d62668f2d81d0e2efb1
 --- /dev/null
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,382 @@
 +//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
 +//! a Vulkan swapchain over it.
 +//!
@@ -2313,8 +2409,12 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +//! **The size.** The drawable is the window's size in pixels as each draw reads it
 +//! (`ANativeWindow_getWidth` and `ANativeWindow_getHeight`), a pixel a point, and the image its
 +//! whole area until the guest sets a scanout, whose mode it then takes, aspect-fit
-+//! (`crate::geometry::layout`). The host's screens are one screen of the size the window had
-+//! when it was given, at [`REFRESH_HZ`] ([`host_screens`]).
++//! (`crate::geometry::layout`). A host that changes the window's buffers' geometry under the
++//! library (`ANativeWindow_setBuffersGeometry`, as one window serving two panels of different
++//! sizes does) says the new size with [`set_window_size`]: the buffers and the Vulkan surface's
++//! extent follow the geometry, but the window's own width and height stay what its consumer was
++//! made with, measured on an `AImageReader`. The host's screens are one screen of the size the
++//! window had when it was given, at [`REFRESH_HZ`] ([`host_screens`]).
 +//!
 +//! **What it does not do.** It takes no input, draws no cursor of the guest's and asks no
 +//! question: the host's own window does what it wants of those.
@@ -2325,6 +2425,7 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +use std::ffi::c_void;
 +use std::ptr::NonNull;
 +use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
 +use std::time::Duration;
 +
 +use ash::vk;
@@ -2382,8 +2483,13 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +        NativeWindow(window)
 +    }
 +
-+    /// Its size in pixels, width then height; 0 for a side the window does not answer.
++    /// Its size in pixels, width then height; 0 for a side the window does not answer. The
++    /// size the host said ([`set_window_size`]), where it said one.
 +    fn pixels(&self) -> (u32, u32) {
++        let said = WINDOW_SIZE.load(Ordering::Relaxed);
++        if said != 0 {
++            return ((said >> 32) as u32, said as u32);
++        }
 +        // SAFETY: the window lives while this holds its reference.
 +        let (width, height) = unsafe {
 +            (
@@ -2459,6 +2565,23 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +    pixels: None,
 +});
 +
++/// The size the host said the window's buffers are ([`set_window_size`]), width above height;
++/// 0 where it said none, and the window answers for itself.
++static WINDOW_SIZE: AtomicU64 = AtomicU64::new(0);
++
++/// The host changed the given window's buffers' geometry to `width` by `height` pixels, which
++/// the window's own width and height do not follow (the module doc): the next draw lays its
++/// image out for this size, and the swapchain is made again for it, as for a desktop window's
++/// resize. A side of 0 says none again.
++pub fn set_window_size(width: u32, height: u32) {
++    let size = if width == 0 || height == 0 {
++        0
++    } else {
++        (u64::from(width) << 32) | u64::from(height)
++    };
++    WINDOW_SIZE.store(size, Ordering::Relaxed);
++}
++
 +/// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
 +/// one (the module doc): the library takes a reference of its own to it, and lets go of the one
 +/// it took to a window given before that no display took. Null gives none, and takes back one
@@ -2468,6 +2591,7 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +///
 +/// `window` is null or a live `ANativeWindow`.
 +pub unsafe fn set_native_window(window: *mut c_void) {
++    WINDOW_SIZE.store(0, Ordering::Relaxed); // another window's size is not this one's
 +    // SAFETY: the caller's.
 +    let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
 +    let pixels = window.as_ref().map(NativeWindow::pixels);
@@ -3363,10 +3487,10 @@ index 7846c4394f577f7f2622eb9391403e170b7df12a..ab433db6bce9722eb7a65110151c97d3
      buffer: &P::Buffer,
      planes: &[PlaneLayout; 2],
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index d17593527a56bab16cd988dfb6b4c81e8435a6d9..6d3a2681f750eaa62c4921b3f1f26f27e510e3eb 100644
+index d17593527a56bab16cd988dfb6b4c81e8435a6d9..4095c637a097afc1c315b2335811d8667bff6aeb 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -58,6 +58,11 @@ pub use reims_vgpu_vulkan::RtPlatform;
+@@ -58,6 +58,15 @@ pub use reims_vgpu_vulkan::RtPlatform;
  
  /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
  pub type DefaultPlatform = RtPlatform;
@@ -3375,6 +3499,10 @@ index d17593527a56bab16cd988dfb6b4c81e8435a6d9..6d3a2681f750eaa62c4921b3f1f26f27
 +/// `rvg_android_set_native_window`.
 +#[cfg(target_os = "android")]
 +pub use reims_vgpu_window::set_native_window as set_android_native_window;
++/// On Android, the size the host changed that window's buffers to; the C API's
++/// `rvg_android_set_window_size`.
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::set_window_size as set_android_window_size;
  pub use reims_vgpu_window::{
      BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
      MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn, WindowCallbacks,
@@ -3459,7 +3587,7 @@ index 50f3f0af3c82e34b0dc5b1a473951809e5879d3c..5f7f4278c77b2755a5d981e88d8f4683
  pub(crate) use private_blocks::{
      PrivateBlocks, PrivateGive, TakeAnswer as PrivateTakeAnswer, TakeError as PrivateTakeError,
 diff --git a/docs/api.md b/docs/api.md
-index 358bfd2a9095e0c7c03b0e1d16a7323f0fb8128e..bba601f9987afefec1b4174de1b1ae328c054f89 100644
+index 358bfd2a9095e0c7c03b0e1d16a7323f0fb8128e..dcdf08d13f527923239face38f549ccfc5666bcd 100644
 --- a/docs/api.md
 +++ b/docs/api.md
 @@ -454,7 +454,7 @@ Objective-C.
@@ -3467,15 +3595,16 @@ index 358bfd2a9095e0c7c03b0e1d16a7323f0fb8128e..bba601f9987afefec1b4174de1b1ae32
  | the process's degradation counts | `rvg_write_counts` |
  | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 -| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
-+| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own but `rvg_android_set_native_window`, which on Android gives the library the host's `ANativeWindow` that display 0's window draws into, before the device is made, and does nothing on any other OS: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
++| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no functions of their own but `rvg_android_set_native_window`, which on Android gives the library the host's `ANativeWindow` that display 0's window draws into, before the device is made, and `rvg_android_set_window_size`, which says the size the host changed that window's buffers to, and which do nothing on any other OS: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
  
  ### Windows forms
  
-@@ -550,6 +550,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+@@ -550,6 +550,8 @@ returns. The library logs through the `log` crate; a Rust host installs its own
  | `rvg_graphics_device_release` | the window table's `destroy`, on the calling thread unless a window callback runs then; the device table's where it drops the last of its closures, as for a table with no functions | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards, but the release of the process's last device waits at most 5 s for its threads, its objects and their GPU work ("The process's exit") |
  | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
  | `rvg_write_counts` | never | nothing |
 +| `rvg_android_set_native_window` | never | nothing |
++| `rvg_android_set_window_size` | never | nothing |
  | `rvg_graphics_device_region` | never | nothing |
  | `rvg_graphics_device_mmio_read` | never | nothing |
  | `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the queue walks begun before it (30 s at most), the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks those waits take (30 s at most), past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
@@ -3491,7 +3620,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -1939,6 +1940,9 @@ @implementation RgfxCmdBuffer {
+@@ -1939,6 +1940,9 @@ enum RgfxStage : unsigned {
  	// names leaves the host before it runs, as Metal's buffer with retained references keeps what
  	// it encodes.
  	RgfxKept _kept;
@@ -3501,7 +3630,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	// The IOSurface copies this buffer writes, written back to their surfaces' pages
  	// when it completes (RgfxIOSurface.h).
  	std::vector<std::shared_ptr<void>> _surfaceWrites;
-@@ -2145,6 +2149,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2145,6 +2149,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3509,7 +3638,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2281,6 +2286,7 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+@@ -2281,6 +2286,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3517,7 +3646,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2344,6 +2350,14 @@ - (void)commit
+@@ -2344,6 +2350,14 @@ enum RgfxStage : unsigned {
  	// so whichever thread posts this buffer (rgfxPost, after _readyToPost's release) posts the
  	// held first (RgfxSerializer::postHeldCreates, publishVia).
  	std::atomic_thread_fence(std::memory_order_acquire);
@@ -3619,7 +3748,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  
  #include <cstdio>
  #include <mutex>
-@@ -120,6 +122,38 @@ void noteNil(const char *creator, const char *cause, const std::string &asked)
+@@ -120,6 +122,38 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  
  } // namespace
  
@@ -3658,7 +3787,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  @implementation RgfxMetalDevice (Resources)
  
  // --- buffers -----------------------------------------------------------------
-@@ -297,6 +331,11 @@ @implementation RgfxMetalDevice (Resources)
+@@ -297,6 +331,11 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  {
  	// A diagnostic of an ask for protection options; the make answers as without them.
  	rgfxNoteProtectionAsk(RgfxProtectionMake::surfaceTexture, descriptor);
@@ -3670,7 +3799,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  	// Where Metal ends the process, so does the bundle, sending nothing; else over this
  	// process's copy of the plane in the device region, synced with the surface's pages
  	// (RgfxIOSurface.h).
-@@ -394,6 +433,61 @@ @implementation RgfxMetalDevice (Resources)
+@@ -394,6 +433,61 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  	                                bytesPerRow:bytesPerRow];
  }
  
@@ -3736,7 +3865,7 @@ diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDev
 index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808da060e23e 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2160,7 +2160,11 @@ - (BOOL)supportsPlacementSparse
+@@ -2160,7 +2160,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  {
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
@@ -3749,7 +3878,7 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
  }
  
-@@ -2175,6 +2179,9 @@ - (BOOL)rgfxAppleRules
+@@ -2175,6 +2179,9 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  
  - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
  {
@@ -3759,7 +3888,7 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFeatureSet(static_cast<uint64_t>(featureSet));
  }
  
-@@ -2736,13 +2743,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2736,13 +2743,14 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  	return nil;
  }
  

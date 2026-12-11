@@ -19,6 +19,7 @@ import android.window.OnBackInvokedDispatcher;
  */
 public final class MainActivity extends Activity {
     private PanelLink link;
+    private HingeLink hinge;
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
@@ -153,12 +154,15 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
         }, "boot").start();
         link.start();
+        hinge = new HingeLink(link);
+        hinge.start(this);  // a Duo guest on a foldable: the continuous hinge angle
         sound = new AudioLink();
         sound.start();
     }
 
     @Override
     protected void onStop() {
+        if (hinge != null) hinge.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

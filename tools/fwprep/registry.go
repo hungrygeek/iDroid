@@ -193,21 +193,56 @@ type regNode struct {
 	children    []*regNode
 }
 
+// Synthetic identity per platform. Model and regulatory numbers are left out where
+// they are not known rather than borrowing another phone's.
+type platformIdentity struct {
+	serial, mlb, uuid, modelNumber, regulatory, volumePrefix string
+	chip, board, cpuSubtype                                  uint32
+}
+
+var platformIdentities = map[string]platformIdentity{
+	"D27AP": {"F2LXJ0NN0D27", "C07D27000000000AB", "6B0E3C9A-1D27-4F2A-9C11-D27A00000001",
+		"MPUX3", "A2649", "D27A", 0x8110, 0x0E, 2}, // arm64e
+	"V68AP": {"F2LXJ0NN0V68", "C07V68000000000AB", "6B0E3C9A-1680-4F2A-9C11-680A00000001",
+		"", "", "680A", 0x8160, 0x0E, 12}, // arm64e_x1: its apps say so, and are refused without it
+}
+
+func identityFor(platform string) platformIdentity {
+	if id, ok := platformIdentities[platform]; ok {
+		return id
+	}
+	return platformIdentities["D27AP"]
+}
+
+func platformUUIDForDevice(device string) string {
+	if m := modelByDevice(device); m != nil {
+		return identityFor(m.Board).uuid
+	}
+	return identityFor("").uuid
+}
+
 // Values iBoot would fill in from syscfg; anything else left as a placeholder is dropped.
-var fills = map[string][]byte{
-	"serial-number":           []byte("F2LXJ0NN0D27\x00"),
-	"mlb-serial-number":       []byte("C07D27000000000AB\x00"),
-	"region-info":             []byte("CH/A\x00"),
-	"model-number":            []byte("MPUX3\x00"),
-	"regulatory-model-number": []byte("A2649\x00"),
-	"config-number":           make([]byte, 16),
-	"unique-chip-id":          u64(0x001A2B3C4D5E6F70),
-	"chip-id":                 u32(0x8110),
-	"board-id":                u32(0x0E),
-	"mac-address-wifi0":       {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
-	"mac-address-bluetooth0":  {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x02},
-	"mac-address-ethernet0":   {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x03},
-	"local-mac-address":       {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
+func fillsFor(id platformIdentity) map[string][]byte {
+	fills := map[string][]byte{
+		"serial-number":          []byte(id.serial + "\x00"),
+		"mlb-serial-number":      []byte(id.mlb + "\x00"),
+		"region-info":            []byte("CH/A\x00"),
+		"config-number":          make([]byte, 16),
+		"unique-chip-id":         u64(0x001A2B3C4D5E6F70),
+		"chip-id":                u32(id.chip),
+		"board-id":               u32(id.board),
+		"mac-address-wifi0":      {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
+		"mac-address-bluetooth0": {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x02},
+		"mac-address-ethernet0":  {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x03},
+		"local-mac-address":      {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
+	}
+	if id.modelNumber != "" {
+		fills["model-number"] = []byte(id.modelNumber + "\x00")
+	}
+	if id.regulatory != "" {
+		fills["regulatory-model-number"] = []byte(id.regulatory + "\x00")
+	}
+	return fills
 }
 
 // Properties XNU adds to device tree nodes at boot.
@@ -250,7 +285,7 @@ type ids struct{ next uint64 }
 
 func (i *ids) take() uint64 { i.next++; return i.next - 1 }
 
-func dtToNodes(n *dtNode, id *ids) *regNode {
+func dtToNodes(n *dtNode, id *ids, fills map[string][]byte) *regNode {
 	var props vDict
 	for _, p := range n.props {
 		if p.placeholder {
@@ -275,7 +310,7 @@ func dtToNodes(n *dtNode, id *ids) *regNode {
 		if removed[cstr(v)] {
 			continue
 		}
-		r.children = append(r.children, dtToNodes(c, id))
+		r.children = append(r.children, dtToNodes(c, id, fills))
 	}
 	return r
 }
@@ -298,15 +333,36 @@ func strs(s ...string) vArray {
 }
 
 // volumeUUID stands for a volume's UUID: made from the BSD name, the same every time.
-func volumeUUID(bsd string) string {
+func volumeUUID(prefix, bsd string) string {
 	h := fnv.New32a()
 	h.Write([]byte(bsd))
-	return fmt.Sprintf("D27A%08X-0000-4000-8000-000000000001", h.Sum32()%0xFFFFFFFF)
+	return fmt.Sprintf("%s%08X-0000-4000-8000-000000000001", prefix, h.Sum32()%0xFFFFFFFF)
+}
+
+// platformOf reads the phone's identity from the tree's root: the model and compatible
+// properties, as iBoot hands them to XNU (the platform is compatible's first part).
+// A tree without them is the first phone's.
+func platformOf(dt *dtNode) (platform, model, compatible string) {
+	modelB, okModel := dt.prop("model")
+	compatB, okCompat := dt.prop("compatible")
+	if !okModel || !okCompat {
+		return "D27AP", "iPhone14,7\x00", "D27AP\x00iPhone14,7\x00AppleARM\x00"
+	}
+	platform = string(compatB)
+	if i := strings.IndexByte(platform, 0); i >= 0 {
+		platform = platform[:i]
+	}
+	if platform == "" {
+		platform = "D27AP"
+	}
+	return platform, string(modelB), string(compatB)
 }
 
 func buildRegistry(dt *dtNode) *regNode {
 	id := &ids{0x100000100}
-	tree := dtToNodes(dt, id)
+	platformName, model, compatible := platformOf(dt)
+	identity := identityFor(platformName)
+	tree := dtToNodes(dt, id, fillsFor(identity))
 	// Only services the kernel implements (or that are harmless when present) are published:
 	// a published service sends its clients down the hardware path.
 	services := []*regNode{
@@ -335,7 +391,7 @@ func buildRegistry(dt *dtNode) *regNode {
 		}
 		props := vDict{{"BSD Name", vStr(bsd)}, {"RoleValue", vNum(roleValues[role])}, {"BSD Major", vNum(1)},
 			{"BSD Minor", vNum(uint64(minor + 3))}, {"Role", strs(role)}, {"FullName", vStr(name)},
-			{"UUID", vStr(volumeUUID(bsd))}, {"Content", vStr(apfsContent)}, {"Writable", vBool(writable)},
+			{"UUID", vStr(volumeUUID(identity.volumePrefix, bsd))}, {"Content", vStr(apfsContent)}, {"Writable", vBool(writable)},
 			{"Sealed", vStr(sealedStr)}, {"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Removable", vBool(false)},
 			{"Ejectable", vBool(false)}, {"Encrypted", vBool(!sealed)}, {"Size", vNum(4 << 30)},
 			{"Preferred Block Size", vNum(4096)}, {"Open", vBool(true)}, {"Status", vStr("Online")}}
@@ -352,7 +408,7 @@ func buildRegistry(dt *dtNode) *regNode {
 		chain:  []string{"AppleAPFSContainer", "IOStorage", "IOService", "IORegistryEntry", "OSObject"},
 		planes: 1, id: id.take(),
 		props: vDict{{"BSD Name", vStr("disk0s1")}, {"Content", vStr("EF57347C-0000-11AA-AA11-00306543ECAC")},
-			{"UUID", vStr("D27A0000-0000-4000-8000-0000000000C0")}}}
+			{"UUID", vStr(identity.volumePrefix + "0000-0000-4000-8000-0000000000C0")}}}
 	container.children = []*regNode{
 		volume("disk0s1s1", "System", "System", false, true, "com.apple.os.update-0000000000000000"),
 		volume("disk0s1s2", "Data", "Data", true, false, ""),
@@ -394,8 +450,8 @@ func buildRegistry(dt *dtNode) *regNode {
 		}
 		return &regNode{name: name, class: "IOHIDEventDriver", chain: hidChain, planes: 1, id: id.take(), props: props}
 	}
-	services = append(services, hid("touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
 	services = append(services, hid("buttons", "Buttons", 0x0C, 0x01, nil))
+	// The hinge is added with the second display below, where there is one.
 
 	services = append(services, batteryService(id))
 
@@ -438,24 +494,93 @@ func buildRegistry(dt *dtNode) *regNode {
 	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
 	// for a baseband that never boots.
 	drop(tree, "baseband")
-	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
-	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if disp0 := find(tree, "disp0"); disp0 != nil {
-		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
-			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
-			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
-				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
+	if find(tree, "dispsec") != nil {
+		// The Duo's panels are round-cornered (59 points outside, 55 inside) and
+		// iOS masks the framebuffer by the tree's display-corner-radius, on the
+		// product node and each display. The foldable it runs on is square, so
+		// no corner is blacked out.
+		var square func(n *regNode)
+		square = func(n *regNode) {
+			if v, _ := n.props.get("display-corner-radius"); v != nil {
+				if data, ok := v.(vData); ok {
+					n.props.set("display-corner-radius", vData(make([]byte, len(data))))
+				}
+			}
+			for _, c := range n.children {
+				square(c)
+			}
+		}
+		square(tree)
 	}
-	platform := &regNode{name: "D27AP", class: "AppleARMPE",
+	// Display: the framebuffer service sits on the DeviceTree's display pipes, where
+	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
+	// One phone has one pipe (disp0); the Duo has two (disp0, dispsec). Each pipe has
+	// its own digitizer, tied to it by the display's UUID (backboardd asks a
+	// touchscreen for its displayUUID and the framebuffer for its IOMFBUUID; without
+	// the tie a two-panel phone's touches go nowhere). iDroidDisplay is ikernel's own
+	// index of the pipe, for routing the host's touches.
+	for i, pipe := range []string{"disp0", "dispsec"} {
+		if d := find(tree, pipe); d != nil {
+			// The product node's framebuffer-identifier is the display's UUID.
+			uuid := fmt.Sprintf("6B0E3C9A-0000-4F2A-9C11-44495350000%d", i)
+			if product := find(tree, fmt.Sprintf("display%d", i)); product != nil {
+				if v, _ := product.props.get("framebuffer-identifier"); v != nil {
+					if data, ok := v.(vData); ok && cstr(data) != "" {
+						uuid = cstr(data)
+					}
+				}
+			}
+			props := vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
+				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
+				{"IOMFBUUID", vStr(uuid)}}
+			// What the framework asks the service, from the pipe it sits on: numbers
+			// there, where the tree holds them as data.
+			for _, k := range []string{"primary", "canvas-width", "canvas-height", "surface-type"} {
+				if v, _ := d.props.get(k); v != nil {
+					if data, ok := v.(vData); ok && len(data) == 4 {
+						props.set(k, vNum(le.Uint32(data)))
+					}
+				}
+			}
+			d.children = append(d.children, &regNode{name: pipe, class: "IOMobileFramebufferShim",
+				chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
+				props: props})
+			name := "touchscreen"
+			if i > 0 {
+				name = fmt.Sprintf("touchscreen%d", i)
+			}
+			if i == 1 {
+				// The hinge-angle service iOS poses a foldable by (event type 44):
+				// ikernel reports the host's angle. CoreMotion's clients match it as
+				// the sensor usage 0x20/0xE4, locationd as FF0C/0x21, so it says both.
+				// CoreMotion also opens the SPU plug-in on these services.
+				spu := vDict{{"3BC5CC87-845E-48AB-A9C2-9436001BA68A",
+					vStr("AppleSPU.kext/PlugIns/AppleSPULib.plugin")}}
+				services = append(services, hid("hinge", "Hinge Angle", 0xFF0C, 0x21,
+					vDict{{"Authenticated", vBool(true)}, {"IOCFPlugInTypes", spu},
+						{"DeviceUsagePairs", vArray{
+							vDict{{"DeviceUsagePage", vNum(0xFF0C)}, {"DeviceUsage", vNum(0x21)}},
+							vDict{{"DeviceUsagePage", vNum(0x20)}, {"DeviceUsage", vNum(0xE4)}}}}}))
+				// And the device state CoreMotion poses the displays by (FF0C/0x1D,
+				// a vendor-defined report): orientation, hinge state and pose.
+				services = append(services, hid("device-state", "Device State", 0xFF0C, 0x1D,
+					vDict{{"Authenticated", vBool(true)}, {"IOCFPlugInTypes", spu}}))
+			}
+			services = append(services, hid(name, "Touchscreen", 0x0D, 0x04,
+				vDict{{"DisplayIntegrated", vBool(true)}, {"Authenticated", vBool(true)}, {"displayUUID", vStr(uuid)},
+					{"LocationID", vNum(uint64(i + 1))}, {"iDroidDisplay", vNum(uint64(i))}}))
+		}
+	}
+	platform := &regNode{name: platformName, class: "AppleARMPE",
 		chain: []string{"AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"}, planes: 1, id: id.take(),
-		props: vDict{{"IOPlatformSerialNumber", vStr("F2LXJ0NN0D27")},
-			{"IOPlatformUUID", vStr("6B0E3C9A-1D27-4F2A-9C11-D27A00000001")},
-			{"model", vData("iPhone14,7\x00")}, {"compatible", vData("D27AP\x00iPhone14,7\x00AppleARM\x00")},
+		props: vDict{{"IOPlatformSerialNumber", vStr(identity.serial)},
+			{"IOPlatformUUID", vStr(identity.uuid)},
+			{"model", vData(model)}, {"compatible", vData(compatible)},
 			{"IOPolledInterface", vStr("")}},
 		children: services}
 	return &regNode{name: "Root", class: "IORegistryEntry", chain: []string{"IORegistryEntry", "OSObject"}, planes: 3,
 		id: 0x100000100 - 1, props: vDict{{"IOKitBuildVersion", vStr("Darwin Kernel Version 27.2.0")},
-			{"OSKernelCPUType", vU32(0x0100000C)}, {"OSKernelCPUSubtype", vU32(2)},
+			{"OSKernelCPUType", vU32(0x0100000C)}, {"OSKernelCPUSubtype", vU32(identity.cpuSubtype)},
 			{"IORegistryPlanes", vDict{{"IOService", vStr("IOService")}, {"IODeviceTree", vStr("IODeviceTree")}}}},
 		children: []*regNode{platform, tree}}
 }
@@ -584,7 +709,7 @@ func makeRegistry(devicetree, out string) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "3\n"
+const registryVersion = "8\n"
 
 // Where a root keeps its registry, the stamp of the version that made it, and the device
 // tree it was made from.
@@ -593,6 +718,7 @@ const (
 	registryFile  = "registry.bin"
 	registryStamp = "registry.version"
 	registryTree  = "DeviceTree"
+	registryModel = "model"
 )
 
 // refreshRegistry makes the root's registry again when an older fwprep made it: from the
@@ -644,7 +770,13 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 			return err
 		}
 	}
-	return writeRegistryAndStamp(dir, nodeValue(buildRegistry(dt)))
+	if err := writeRegistryAndStamp(dir, nodeValue(buildRegistry(dt))); err != nil {
+		return err
+	}
+	// The phone this registry describes, for ikernel (sysctl, panel): the tree's own
+	// model, one line.
+	_, model, _ := platformOf(dt)
+	return writeRegistryFile(filepath.Join(dir, registryModel), []byte(cstr([]byte(model))+"\n"))
 }
 
 func writeRegistryAndStamp(dir string, v value) error {

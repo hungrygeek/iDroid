@@ -88,6 +88,7 @@ jobs:
             build/android/ikernel
             build/android/ikernel-base
             build/host/locktest
+            build/host/modeltest
           if-no-files-found: error
 
   fwprep:
@@ -185,7 +186,7 @@ jobs:
           [ "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40 ]
       - name: fwprep
         run: |
-          chmod 755 build/android/ikernel build/android/ikernel-base build/host/locktest build/guest/*
+          chmod 755 build/android/ikernel build/android/ikernel-base build/host/locktest build/host/modeltest build/guest/*
           scripts/build-fwprep.sh host
       - name: IPSW
         run: |

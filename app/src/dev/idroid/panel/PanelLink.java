@@ -23,6 +23,8 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    private static final int DISPLAY = 0x50444449;  // 'IDDP'
+    private static final int HINGE = 0x47484449;  // 'IDHG'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
@@ -42,6 +44,8 @@ final class PanelLink {
     private volatile boolean running = true;
     private volatile Socket socket;
     private long touchTime;  // the time the server has for the touches that follow
+    private volatile int display = -1;  // guest display on the live screen; -1: not said
+    private volatile float hinge = Float.NaN;  // last hinge angle, for a reconnected guest
     private Thread reader, writer;
 
     PanelLink(Listener listener) {
@@ -77,6 +81,17 @@ final class PanelLink {
         send(packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
     }
 
+    void display(int index) {
+        display = index;
+        send(packet(DISPLAY).putInt(index).putInt(0).putInt(0).putInt(0));
+    }
+
+    /** The hinge sensor, continuously: degrees (0 closed, 180 flat), degrees a second, when. */
+    void hinge(float degrees, float velocity, long nanos) {
+        hinge = degrees;
+        send(packet(HINGE).putFloat(degrees).putFloat(velocity).putLong(nanos));
+    }
+
     void key(int usage, boolean down) {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
@@ -103,6 +118,9 @@ final class PanelLink {
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
+                // The real angle first, so the guest does not snap it to an end for the display.
+                if (!Float.isNaN(hinge)) send(packet(HINGE).putFloat(hinge).putFloat(0).putLong(0));
+                if (display >= 0) send(packet(DISPLAY).putInt(display).putInt(0).putInt(0).putInt(0));
                 listener.onConnection(this, true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {

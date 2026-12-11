@@ -892,13 +892,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_write: case B_write_nocancel: {
-      if (log_on(Log::kTrap) && a[2] < 1024) {
-        char t[200];
+      // --guest-env debugging (OS_ACTIVITY_DT_MODE): a daemon's stderr is /dev/null,
+      // so keep it here without needing the whole trap log.
+      if ((log_on(Log::kTrap) && a[2] < 1024) || (proc::g_nguest_env && a[0] == 2)) {
+        char t[2000];
         size_t m = a[2] < sizeof t - 1 ? a[2] : sizeof t - 1;
         memcpy(t, gp<char>(a[1]), m);
         for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
         t[m] = 0;
-        logf("  write fd %d: %s", static_cast<int>(a[0]), t);
+        logf("  write fd %d [%s]: %s", static_cast<int>(a[0]), g_exe_path, t);
       }
       long r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EBADF && (a[0] == 1 || a[0] == 2)) {
@@ -932,15 +934,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_writev: case B_writev_nocancel: {
-      if (log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) {
+      if ((log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) || (proc::g_nguest_env && a[0] == 2)) {
         const iovec* v = gp<iovec>(a[1]);
         for (int k = 0; k < static_cast<int>(a[2]) && k < 8; ++k) {
-          char t[600];
+          char t[2000];
           size_t m = v[k].iov_len < sizeof t - 1 ? v[k].iov_len : sizeof t - 1;
           memcpy(t, v[k].iov_base, m);
           for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
           t[m] = 0;
-          logf("  writev fd %d: %s", static_cast<int>(a[0]), t);
+          logf("  writev fd %d [%s]: %s", static_cast<int>(a[0]), g_exe_path, t);
         }
       }
       return host(writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2])));
