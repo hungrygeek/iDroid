@@ -67,6 +67,12 @@ public final class SetupActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         int pad = dp(24);
         root.setPadding(pad, dp(32), pad, dp(16));
+        // Target 36 draws edge to edge: the bars' room goes round the guide's own padding.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(pad + insets.getSystemWindowInsetLeft(), dp(32) + insets.getSystemWindowInsetTop(),
+                    pad + insets.getSystemWindowInsetRight(), dp(16) + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
 
         stepLabel = text(root, "", 13, GREY);
         title = text(root, "", 28, WHITE);

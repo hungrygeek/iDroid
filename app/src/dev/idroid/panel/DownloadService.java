@@ -9,6 +9,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.graphics.drawable.Icon;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
@@ -65,7 +67,10 @@ public final class DownloadService extends Service {
             else stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIFICATION, notification());
+        // The type the manifest names, said again here: target 34 and up insist on one.
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(NOTIFICATION, notification());
         if (running != null) return START_NOT_STICKY;
         final FirmwareDownload d = new FirmwareDownload(this);
         running = d;
