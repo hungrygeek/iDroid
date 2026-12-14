@@ -157,6 +157,16 @@ public final class SettingsActivity extends Activity {
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
         g = group(null);
+        boolean gpu = Gpu.enabled(this);
+        row(g, getString(R.string.settings_gpu),
+                getString(gpu ? R.string.settings_gpu_on : R.string.settings_gpu_off),
+                v -> {
+                    Gpu.setEnabled(this, !Gpu.enabled(this));
+                    // The boot picks its renderer: what runs now is powered off, or the
+                    // switch would seem to do nothing until some later restart.
+                    new Thread(Kernel::shutdown, "gpu switch").start();
+                    render();
+                });
         if (DisplayPolicy.duo(this)) {
             boolean nativeCanvas = DisplayPolicy.nativeCanvas(this);
             row(g, getString(R.string.settings_native_canvas),

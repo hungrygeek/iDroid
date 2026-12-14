@@ -146,6 +146,9 @@
     <string name="settings_logs_detail">iOS、GPU 和安装过程的日志，打包成 ZIP 文件</string>
     <string name="logs_collecting">正在收集日志…</string>
     <string name="logs_failed">收集日志失败：%1$s</string>
+    <string name="settings_gpu">GPU 渲染</string>
+    <string name="settings_gpu_on">开：Metal 使用这台手机的 GPU 绘制。更改会让 iOS 关机</string>
+    <string name="settings_gpu_off">关：iOS 改用 CPU 缓慢绘制。更改会让 iOS 关机</string>
     <string name="settings_native_canvas">Fold 8 原生画布</string>
     <string name="settings_native_canvas_on">开：下次启动时 iOS 使用整个屏幕</string>
     <string name="settings_native_canvas_off">关：Duo 原厂几何，比例不同时有黑边</string>
